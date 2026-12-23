@@ -1,0 +1,2644 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>J&amp;R Vegetables and Spices Store</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons CDN -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Google Fonts: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+  <style>
+    /* Base typography and subtle store background */
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background-color: #f4f6f5;
+    }
+    /* Clean custom scrollbar */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #f1f5f9; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    /* Printable Payslip isolation */
+    @media print {
+      body * { visibility: hidden; }
+      #printable-payslip, #printable-payslip * { visibility: visible; }
+      #printable-payslip {
+        position: fixed;
+        left: 0;
+        top: 0;
+        width: 100%;
+        background: white;
+        padding: 24px;
+        box-shadow: none !important;
+      }
+      .no-print { display: none !important; }
+    }
+  </style>
+</head>
+<body class="text-slate-800 antialiased min-h-screen flex flex-col">
+
+  <!-- TOAST NOTIFICATION CONTAINER -->
+  <div id="toast-container" class="fixed top-4 right-4 z-50 flex flex-col gap-2 pointer-events-none max-w-sm w-full px-4 sm:px-0"></div>
+
+  <!-- REUSABLE MODAL CONTAINER -->
+  <div id="modal-backdrop" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-40 hidden flex items-center justify-center p-4 overflow-y-auto">
+    <div id="modal-content" class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto border border-slate-200"></div>
+  </div>
+
+  <!-- APPLICATION ROOT -->
+  <div id="app" class="flex-1 flex flex-col"></div>
+
+  <script>
+    /*************************************************************************
+     * J&R VEGETABLES AND SPICES STORE — COMPLETE SINGLE-FILE APPLICATION
+     * Persistence: localStorage ('jr_veg_spices_store_v2') + JSON + Cloud Sync
+     *************************************************************************/
+    const STORE_KEY = 'jr_veg_spices_store_v2';
+    const DEFAULT_ITEMS = [
+      'Luzon De Uno',
+      'Luzon Rambol',
+      'Luzon Medium',
+      'Luzon Big',
+      'Pickles',
+      'Lasona'
+    ];
+    const DENOMINATIONS = [1000, 500, 200, 100, 50, 20, 10, 5, 1, 0.25];
+
+    // Date, Time & Currency Utilities
+    function todayStr() {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+
+    function firstDayOfMonthStr() {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
+    }
+
+    function dayMinus(n) {
+      const dt = new Date();
+      dt.setDate(dt.getDate() - n);
+      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    }
+
+    function uid(prefix = 'ID') {
+      return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    }
+
+    function formatPHP(val) {
+      return '₱' + Number(val || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function currentTime24Str() {
+      const d = new Date();
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    }
+
+    function formatTime12Hr(time24) {
+      if (!time24 || typeof time24 !== 'string') return '';
+      const parts = time24.split(':');
+      if (parts.length < 2) return time24;
+      let hr = Number(parts[0]);
+      const min = String(parts[1]).padStart(2, '0');
+      if (Number.isNaN(hr)) return time24;
+      const period = hr >= 12 ? 'PM' : 'AM';
+      hr = hr % 12;
+      if (hr === 0) hr = 12;
+      return `${hr}:${min} ${period}`;
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // Attendance Normalization & Storage Helpers
+    function normalizeAttendanceEntry(raw) {
+      if (!raw) {
+        return { status: null, timeIn: '', timestamp: '', updatedBy: '' };
+      }
+      if (typeof raw === 'string') {
+        return { status: raw, timeIn: '', timestamp: '', updatedBy: '' };
+      }
+      return {
+        status: raw.status || null,
+        timeIn: raw.timeIn || '',
+        timestamp: raw.timestamp || '',
+        updatedBy: raw.updatedBy || ''
+      };
+    }
+
+    function getAttendanceEntry(dateStr, staffId) {
+      return normalizeAttendanceEntry(db.attendance?.[dateStr]?.[staffId]);
+    }
+
+    function setAttendanceEntry(dateStr, staffId, entryObj) {
+      if (!db.attendance[dateStr]) db.attendance[dateStr] = {};
+      const status = entryObj.status;
+      db.attendance[dateStr][staffId] = {
+        status,
+        timeIn: status === 'Absent' ? '' : (entryObj.timeIn || ''),
+        timestamp: entryObj.timestamp || new Date().toISOString(),
+        updatedBy: entryObj.updatedBy || (currentUser ? currentUser.name : 'System')
+      };
+    }
+
+    // Initial Seed Data
+    function getInitialData() {
+      const staff = [
+        { id: 'STF-1', name: 'Lendel', rate: 300, active: true, username: 'lendel' },
+        { id: 'STF-2', name: 'Michelle', rate: 300, active: true, username: 'michelle' },
+        { id: 'STF-3', name: 'Joey', rate: 300, active: true, username: 'joey' },
+        { id: 'STF-4', name: 'Joan', rate: 300, active: true, username: 'joan' },
+        { id: 'STF-5', name: 'Ronnel', rate: 300, active: true, username: 'ronnel' }
+      ];
+
+      const users = [
+        { id: 'USR-ADMIN', username: 'admin', password: 'admin123', role: 'admin', name: 'J&R Owner (Admin)', staffId: null },
+        ...staff.map(s => ({
+          id: `USR-${s.id}`,
+          username: s.username,
+          password: '1234',
+          role: 'staff',
+          name: s.name,
+          staffId: s.id
+        }))
+      ];
+
+      const shipments = [
+        {
+          id: 'SHP-001',
+          date: dayMinus(4),
+          ref: 'MNL-BRK-104',
+          mode: 'Barko',
+          notes: 'Bulk Manila sea shipment',
+          shippingFee: 18500,
+          trucking: 5000,
+          labor: 2600,
+          items: [
+            { item: 'Luzon De Uno', quantity: 20, kgPerBag: 28, pricePerKg: 72 },
+            { item: 'Luzon Medium', quantity: 15, kgPerBag: 28, pricePerKg: 68 }
+          ]
+        },
+        {
+          id: 'SHP-002',
+          date: dayMinus(1),
+          ref: 'MNL-AIR-019',
+          mode: 'Eroplano',
+          notes: 'Express air cargo',
+          shippingFee: 9800,
+          trucking: 1500,
+          labor: 1000,
+          items: [
+            { item: 'Lasona', quantity: 10, kgPerBag: 25, pricePerKg: 85 }
+          ]
+        }
+      ];
+
+      const stockMovements = [
+        { id: 'STK-1', date: dayMinus(4), type: 'IN', shipmentId: 'SHP-001', item: 'Luzon De Uno', bags: 20, kg: 560, notes: 'Arrived via Barko' },
+        { id: 'STK-2', date: dayMinus(4), type: 'IN', shipmentId: 'SHP-001', item: 'Luzon Medium', bags: 15, kg: 420, notes: 'Arrived via Barko' },
+        { id: 'STK-3', date: dayMinus(1), type: 'IN', shipmentId: 'SHP-002', item: 'Lasona', bags: 10, kg: 250, notes: 'Arrived via Eroplano' },
+        { id: 'STK-4', date: dayMinus(1), type: 'OUT', shipmentId: 'SHP-001', item: 'Luzon De Uno', bags: 8, kg: 224, notes: 'Wholesale sale - Market Stall #4' }
+      ];
+
+      const cashAudits = [
+        {
+          id: 'AUD-1',
+          date: dayMinus(1),
+          auditor: 'J&R Owner (Admin)',
+          expectedCash: 24500,
+          actualCash: 24500,
+          variance: 0,
+          notes: 'Closing cash count balanced',
+          denominations: { 1000: 20, 500: 7, 200: 4, 100: 2 }
+        }
+      ];
+
+      const attendance = {};
+      [dayMinus(3), dayMinus(2), dayMinus(1)].forEach((dt, idx) => {
+        attendance[dt] = {
+          'STF-1': { status: 'Present', timeIn: '07:12', timestamp: `${dt}T07:12:00.000Z`, updatedBy: 'Lendel' },
+          'STF-2': idx === 1
+            ? { status: 'Half Day', timeIn: '12:55', timestamp: `${dt}T12:55:00.000Z`, updatedBy: 'Michelle' }
+            : { status: 'Present', timeIn: '07:20', timestamp: `${dt}T07:20:00.000Z`, updatedBy: 'Michelle' },
+          'STF-3': { status: 'Present', timeIn: '07:05', timestamp: `${dt}T07:05:00.000Z`, updatedBy: 'Joey' },
+          'STF-4': idx === 2
+            ? { status: 'Absent', timeIn: '', timestamp: `${dt}T08:00:00.000Z`, updatedBy: 'J&R Owner (Admin)' }
+            : { status: 'Present', timeIn: '07:30', timestamp: `${dt}T07:30:00.000Z`, updatedBy: 'Joan' },
+          'STF-5': { status: 'Present', timeIn: '07:18', timestamp: `${dt}T07:18:00.000Z`, updatedBy: 'Ronnel' }
+        };
+      });
+
+      const bonusValeHistory = [
+        { id: 'BVH-1', date: dayMinus(2), staffId: 'STF-1', staffName: 'Lendel', type: 'Bonus', amount: 150, note: 'Unloading shipment overtime', timestamp: new Date().toISOString() },
+        { id: 'BVH-2', date: dayMinus(1), staffId: 'STF-3', staffName: 'Joey', type: 'Vale', amount: 200, note: 'Cash advance', timestamp: new Date().toISOString() },
+        { id: 'BVH-3', date: dayMinus(3), staffId: 'STF-2', staffName: 'Michelle', type: 'Bonus', amount: 100, note: 'Perfect attendance incentive', timestamp: new Date().toISOString() }
+      ];
+
+      const logs = [
+        { id: 'LOG-1', timestamp: new Date().toISOString(), user: 'System', module: 'System', action: 'INIT', details: 'Sample data initialized for J&R Vegetables and Spices Store.' }
+      ];
+
+      return {
+        storeName: 'J&R Vegetables and Spices Store',
+        users,
+        staff,
+        shipments,
+        stockMovements,
+        cashAudits,
+        attendance,
+        bonusValeHistory,
+        logs,
+        settings: {
+          cloudSyncUrl: '',
+          lastSync: null,
+          autoSync: true,
+          presentCutoffTime: '08:30'
+        }
+      };
+    }
+
+    // Application State
+    let db = null;
+    let currentUser = null;
+    let activeTab = 'shipments';
+    let attendanceDate = todayStr();
+    let timeLogStart = dayMinus(7);
+    let timeLogEnd = todayStr();
+    let timeLogStaffFilter = 'ALL';
+    let payrollStart = firstDayOfMonthStr();
+    let payrollEnd = todayStr();
+    let bvFilterStaff = 'ALL';
+    let bvFilterType = 'ALL';
+    let logSearch = '';
+    let logModuleFilter = 'ALL';
+    let modalShipmentItems = [];
+    let autoSyncTimer = null;
+    let syncState = 'idle'; // 'idle' | 'syncing' | 'synced' | 'offline'
+
+    // Backward-compatible schema normalization for JSON import & localStorage
+    function normalizeSchema(data) {
+      const base = getInitialData();
+      const safeData = data && typeof data === 'object' ? data : {};
+      return {
+        ...base,
+        ...safeData,
+        users: Array.isArray(safeData.users) ? safeData.users : base.users,
+        staff: Array.isArray(safeData.staff) ? safeData.staff : base.staff,
+        shipments: Array.isArray(safeData.shipments) ? safeData.shipments : [],
+        stockMovements: Array.isArray(safeData.stockMovements) ? safeData.stockMovements : [],
+        cashAudits: Array.isArray(safeData.cashAudits) ? safeData.cashAudits : [],
+        attendance: safeData.attendance && typeof safeData.attendance === 'object' ? safeData.attendance : {},
+        bonusValeHistory: Array.isArray(safeData.bonusValeHistory) ? safeData.bonusValeHistory : [],
+        logs: Array.isArray(safeData.logs) ? safeData.logs : [],
+        settings: {
+          cloudSyncUrl: safeData.settings?.cloudSyncUrl || '',
+          lastSync: safeData.settings?.lastSync || null,
+          autoSync: safeData.settings?.autoSync !== undefined ? Boolean(safeData.settings.autoSync) : true,
+          presentCutoffTime: safeData.settings?.presentCutoffTime || '08:30'
+        }
+      };
+    }
+
+    function updateSyncStatusUI(state) {
+      syncState = state;
+      const badges = document.querySelectorAll('.cloud-sync-badge');
+      badges.forEach(el => {
+        if (state === 'syncing') {
+          el.className = 'cloud-sync-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800';
+          el.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span> Syncing...';
+        } else if (state === 'synced') {
+          el.className = 'cloud-sync-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800';
+          el.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Synced';
+        } else if (state === 'offline') {
+          el.className = 'cloud-sync-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-red-100 text-red-700';
+          el.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-red-500"></span> Offline';
+        } else {
+          el.className = 'cloud-sync-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600';
+          el.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span> Idle';
+        }
+      });
+    }
+
+    // Debounced background push to Google Apps Script Cloud Sync URL
+    function scheduleAutoSync() {
+      if (!db?.settings?.cloudSyncUrl || !db?.settings?.autoSync) return;
+      if (autoSyncTimer) clearTimeout(autoSyncTimer);
+      updateSyncStatusUI('syncing');
+      autoSyncTimer = setTimeout(async () => {
+        try {
+          await fetch(db.settings.cloudSyncUrl, {
+            method: 'POST',
+            mode: 'no-cors',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(db)
+          });
+          db.settings.lastSync = new Date().toISOString();
+          localStorage.setItem(STORE_KEY, JSON.stringify(db));
+          updateSyncStatusUI('synced');
+          document.querySelectorAll('.cloud-last-sync-text').forEach(el => {
+            el.textContent = new Date(db.settings.lastSync).toLocaleString();
+          });
+        } catch (err) {
+          updateSyncStatusUI('offline');
+        }
+      }, 1200);
+    }
+
+    function loadDB() {
+      try {
+        const raw = localStorage.getItem(STORE_KEY);
+        if (!raw) {
+          db = getInitialData();
+          saveDB(true);
+        } else {
+          db = normalizeSchema(JSON.parse(raw));
+        }
+      } catch (err) {
+        console.error('Error loading localStorage, initializing defaults:', err);
+        db = getInitialData();
+        saveDB(true);
+      }
+    }
+
+    function saveDB(skipAutoSync = false) {
+      try {
+        localStorage.setItem(STORE_KEY, JSON.stringify(db));
+        if (!skipAutoSync) scheduleAutoSync();
+      } catch (err) {
+        showToast('Storage quota warning! Please export a JSON backup.', 'error');
+      }
+    }
+
+    function addLog(module, action, details) {
+      db.logs.unshift({
+        id: uid('LOG'),
+        timestamp: new Date().toISOString(),
+        user: currentUser ? `${currentUser.name} (${currentUser.role})` : 'Guest',
+        module,
+        action,
+        details
+      });
+      if (db.logs.length > 500) db.logs.pop();
+      saveDB();
+    }
+
+    // Toast Notification
+    function showToast(message, type = 'success') {
+      const container = document.getElementById('toast-container');
+      const colors = {
+        success: 'bg-emerald-700 text-white border-emerald-800',
+        error: 'bg-red-600 text-white border-red-700',
+        info: 'bg-slate-800 text-white border-slate-900',
+        warning: 'bg-amber-500 text-white border-amber-600'
+      };
+      const el = document.createElement('div');
+      el.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-lg border text-sm font-medium transition-all duration-300 ${colors[type] || colors.info}`;
+      el.textContent = message;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transform = 'translateX(16px)';
+        setTimeout(() => el.remove(), 300);
+      }, 3000);
+    }
+
+    // Modal Helpers
+    function openModal(html, maxWidthClass = 'max-w-xl') {
+      const backdrop = document.getElementById('modal-backdrop');
+      const content = document.getElementById('modal-content');
+      content.className = `bg-white rounded-2xl shadow-2xl w-full ${maxWidthClass} max-h-[92vh] overflow-y-auto border border-slate-200`;
+      content.innerHTML = html;
+      backdrop.classList.remove('hidden');
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function closeModal() {
+      document.getElementById('modal-backdrop').classList.add('hidden');
+    }
+
+    document.getElementById('modal-backdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'modal-backdrop') closeModal();
+    });
+
+    // Shipment Calculations (Single & Bulk Multi-Item)
+    function normalizeShipmentItems(sh) {
+      if (Array.isArray(sh.items) && sh.items.length > 0) {
+        return sh.items;
+      }
+      return [{
+        item: sh.item || 'Luzon De Uno',
+        quantity: Number(sh.quantity || 0),
+        kgPerBag: Number(sh.kgPerBag || 0),
+        pricePerKg: Number(sh.pricePerKg || 0)
+      }];
+    }
+
+    function calcShipment(sh) {
+      const rawItems = normalizeShipmentItems(sh);
+      const shippingFee = Number(sh.shippingFee || 0);
+      const trucking = Number(sh.trucking || 0);
+      const labor = Number(sh.labor || 0);
+      const totalExpenses = shippingFee + trucking + labor;
+
+      let totalQty = 0;
+      let totalKg = 0;
+      let baseCapital = 0;
+
+      const preItems = rawItems.map(it => {
+        const qty = Number(it.quantity || 0);
+        const kgPerBag = Number(it.kgPerBag || 0);
+        const pricePerKg = Number(it.pricePerKg || 0);
+        const itemKg = qty * kgPerBag;
+        const itemBase = itemKg * pricePerKg;
+        totalQty += qty;
+        totalKg += itemKg;
+        baseCapital += itemBase;
+        return {
+          item: it.item || 'Custom Item',
+          quantity: qty,
+          kgPerBag,
+          pricePerKg,
+          itemKg,
+          itemBase
+        };
+      });
+
+      const items = preItems.map(it => {
+        const weightShare = totalKg > 0 ? (it.itemKg / totalKg) : (preItems.length > 0 ? 1 / preItems.length : 0);
+        const allocatedExp = totalExpenses * weightShare;
+        const itemTotalLanded = it.itemBase + allocatedExp;
+        const landedPerKg = it.itemKg > 0 ? itemTotalLanded / it.itemKg : 0;
+        const landedPerBag = it.quantity > 0 ? itemTotalLanded / it.quantity : 0;
+        return {
+          ...it,
+          weightShare,
+          allocatedExp,
+          itemTotalLanded,
+          landedPerKg,
+          landedPerBag
+        };
+      });
+
+      const totalLanded = baseCapital + totalExpenses;
+      const landedPerKg = totalKg > 0 ? totalLanded / totalKg : 0;
+      const landedPerBag = totalQty > 0 ? totalLanded / totalQty : 0;
+      return {
+        items,
+        totalQty,
+        totalKg,
+        baseCapital,
+        shippingFee,
+        trucking,
+        labor,
+        totalExpenses,
+        totalLanded,
+        landedPerKg,
+        landedPerBag
+      };
+    }
+
+    function getShipmentLabel(sh) {
+      if (!sh) return 'Manual';
+      const items = normalizeShipmentItems(sh);
+      const itemSummary = items.length > 1
+        ? `${items.length} items`
+        : (items[0]?.item || 'Shipment');
+      return `${sh.ref || sh.id} • ${itemSummary} (${sh.date})`;
+    }
+
+    // Stock Summary
+    function getStockSummary() {
+      const map = {};
+      DEFAULT_ITEMS.forEach(item => {
+        map[item] = { item, inBags: 0, inKg: 0, outBags: 0, outKg: 0 };
+      });
+      (db.stockMovements || []).forEach(m => {
+        const key = m.item || 'Other';
+        if (!map[key]) map[key] = { item: key, inBags: 0, inKg: 0, outBags: 0, outKg: 0 };
+        if (m.type === 'IN') {
+          map[key].inBags += Number(m.bags || 0);
+          map[key].inKg += Number(m.kg || 0);
+        } else {
+          map[key].outBags += Number(m.bags || 0);
+          map[key].outKg += Number(m.kg || 0);
+        }
+      });
+      return Object.values(map).map(s => ({
+        ...s,
+        remainingBags: s.inBags - s.outBags,
+        remainingKg: s.inKg - s.outKg
+      }));
+    }
+
+    // Date Range & Payroll Calculations
+    function getDatesInRange(startStr, endStr) {
+      const dates = [];
+      const cur = new Date(startStr + 'T00:00:00');
+      const end = new Date(endStr + 'T00:00:00');
+      while (cur <= end && dates.length < 366) {
+        dates.push(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`);
+        cur.setDate(cur.getDate() + 1);
+      }
+      return dates;
+    }
+
+    function calcStaffPayroll(staff, startStr, endStr) {
+      const dates = getDatesInRange(startStr, endStr);
+      const today = todayStr();
+      let presentDays = 0;
+      let halfDays = 0;
+      let absentDays = 0;
+      const attendanceLogs = [];
+
+      dates.forEach(dt => {
+        const entry = getAttendanceEntry(dt, staff.id);
+        const status = entry.status || (dt <= today ? 'Absent' : 'Pending');
+        if (status === 'Present') presentDays++;
+        else if (status === 'Half Day') halfDays++;
+        else if (status === 'Absent') absentDays++;
+        if (entry.status || dt <= today) {
+          attendanceLogs.push({
+            date: dt,
+            status,
+            timeIn: status === 'Absent' ? '' : entry.timeIn
+          });
+        }
+      });
+
+      const rate = Number(staff.rate || 300);
+      const grossPay = (presentDays * rate) + (halfDays * rate * 0.5);
+
+      const hist = (db.bonusValeHistory || []).filter(h =>
+        h.staffId === staff.id && h.date >= startStr && h.date <= endStr
+      );
+      const totalBonus = hist.filter(h => h.type === 'Bonus').reduce((s, h) => s + Number(h.amount || 0), 0);
+      const totalVale = hist.filter(h => h.type === 'Vale').reduce((s, h) => s + Number(h.amount || 0), 0);
+      const netPay = grossPay + totalBonus - totalVale;
+
+      return { staff, rate, presentDays, halfDays, absentDays, grossPay, totalBonus, totalVale, netPay, attendanceLogs };
+    }
+
+    function buildTimeLogRows(startStr, endStr, staffFilter = 'ALL') {
+      const safeStart = startStr <= endStr ? startStr : endStr;
+      const safeEnd = startStr <= endStr ? endStr : startStr;
+      const dates = getDatesInRange(safeStart, safeEnd).slice().reverse();
+      const today = todayStr();
+      const targetStaff = staffFilter === 'ALL'
+        ? db.staff
+        : db.staff.filter(s => s.id === staffFilter);
+
+      const rows = [];
+      dates.forEach(dt => {
+        targetStaff.forEach(stf => {
+          const entry = getAttendanceEntry(dt, stf.id);
+          const status = entry.status || (dt <= today ? 'Absent' : 'Pending');
+          if (status === 'Pending') return;
+          const rate = Number(stf.rate || 300);
+          const payCredit = status === 'Present' ? rate : (status === 'Half Day' ? rate * 0.5 : 0);
+          rows.push({
+            date: dt,
+            staffId: stf.id,
+            staffName: stf.name,
+            status,
+            timeIn: status === 'Absent' ? '' : entry.timeIn,
+            payCredit,
+            updatedBy: entry.updatedBy || ''
+          });
+        });
+      });
+      return rows;
+    }
+
+    /*************************************************************************
+     * LOGIN SCREEN
+     *************************************************************************/
+    function renderLogin() {
+      document.getElementById('app').innerHTML = `
+        <div class="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-emerald-950 via-emerald-900 to-slate-900">
+          <div class="w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden border border-emerald-100">
+            <div class="bg-gradient-to-r from-emerald-800 to-emerald-600 p-8 text-center text-white">
+              <div class="w-16 h-16 bg-white/15 rounded-2xl flex items-center justify-center mx-auto mb-4 border border-white/25">
+                <i data-lucide="sprout" class="w-9 h-9 text-emerald-100"></i>
+              </div>
+              <h1 class="text-2xl font-extrabold tracking-tight">J&amp;R Vegetables &amp; Spices</h1>
+              <p class="text-emerald-100 text-sm mt-1">Sibuyas &amp; Bawang Wholesale Management</p>
+            </div>
+            <form id="login-form" class="p-7 space-y-4">
+              <div>
+                <label class="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Username</label>
+                <input id="login-username" type="text" required placeholder="admin or staff username"
+                  class="w-full px-4 py-3 rounded-xl border border-slate-200 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 outline-none text-sm font-medium" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Password</label>
+                <div class="relative">
+                  <input id="login-password" type="password" required placeholder="Enter password"
+                    class="w-full pl-4 pr-11 py-3 rounded-xl border border-slate-200 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 outline-none text-sm font-medium" />
+                  <button type="button" onclick="togglePasswordInput('login-password', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700">
+                    <i data-lucide="eye" class="w-4 h-4"></i>
+                  </button>
+                </div>
+              </div>
+              <button type="submit"
+                class="w-full py-3.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl shadow-lg transition flex items-center justify-center gap-2">
+                <i data-lucide="log-in" class="w-4 h-4"></i> Sign In
+              </button>
+              <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200 text-xs text-slate-600 space-y-1">
+                <p class="font-bold text-slate-700">Default Accounts (Editable by Admin):</p>
+                <p>• <strong>Admin:</strong> <code>admin</code> / <code>admin123</code></p>
+                <p>• <strong>Staff:</strong> <code>lendel</code>, <code>michelle</code>, <code>joey</code>, <code>joan</code>, <code>ronnel</code> / <code>1234</code></p>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+      if (window.lucide) lucide.createIcons();
+
+      document.getElementById('login-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const u = document.getElementById('login-username').value.trim().toLowerCase();
+        const p = document.getElementById('login-password').value;
+        const found = (db.users || []).find(x => x.username.toLowerCase() === u && x.password === p);
+        if (!found) {
+          showToast('Invalid username or password.', 'error');
+          return;
+        }
+        currentUser = found;
+        addLog('Auth', 'LOGIN', `${found.name} logged in.`);
+        activeTab = 'shipments';
+        showToast(`Welcome, ${found.name}!`, 'success');
+        renderApp();
+      });
+    }
+
+    function logout() {
+      if (currentUser) addLog('Auth', 'LOGOUT', `${currentUser.name} logged out.`);
+      currentUser = null;
+      renderLogin();
+    }
+
+    function togglePasswordInput(inputId, btn) {
+      const inp = document.getElementById(inputId);
+      if (!inp) return;
+      const hidden = inp.type === 'password';
+      inp.type = hidden ? 'text' : 'password';
+      btn.innerHTML = `<i data-lucide="${hidden ? 'eye-off' : 'eye'}" class="w-4 h-4"></i>`;
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function toggleMaskedText(spanId, btn) {
+      const el = document.getElementById(spanId);
+      if (!el) return;
+      const isVisible = el.dataset.visible === 'true';
+      if (isVisible) {
+        el.textContent = '••••••••';
+        el.dataset.visible = 'false';
+        btn.innerHTML = `<i data-lucide="eye" class="w-4 h-4"></i>`;
+      } else {
+        el.textContent = el.dataset.secret || '';
+        el.dataset.visible = 'true';
+        btn.innerHTML = `<i data-lucide="eye-off" class="w-4 h-4"></i>`;
+      }
+      if (window.lucide) lucide.createIcons();
+    }
+
+    /*************************************************************************
+     * MAIN APP SHELL (ADMIN & STAFF)
+     *************************************************************************/
+    function switchTab(tabId) {
+      activeTab = tabId;
+      renderApp();
+    }
+
+    function renderActiveTab() {
+      const main = document.getElementById('main-content');
+      if (!main) return;
+      switch (activeTab) {
+        case 'shipments':
+          renderShipmentsTab(main);
+          break;
+        case 'stock':
+          renderStockTab(main);
+          break;
+        case 'cash':
+          renderCashTab(main);
+          break;
+        case 'staff':
+          renderStaffTab(main);
+          break;
+        case 'logs':
+          renderLogsTab(main);
+          break;
+        case 'backup':
+          renderBackupTab(main);
+          break;
+        default:
+          renderShipmentsTab(main);
+      }
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function renderApp() {
+      if (!currentUser) return renderLogin();
+      if (currentUser.role === 'staff') return renderStaffDashboard();
+
+      const navItems = [
+        { id: 'shipments', label: 'Shipments', shortLabel: 'Ships', icon: 'ship' },
+        { id: 'stock', label: 'Stock Movements', shortLabel: 'Stock', icon: 'boxes' },
+        { id: 'cash', label: 'Cash Audits', shortLabel: 'Cash', icon: 'banknote' },
+        { id: 'staff', label: 'Staff & Payroll', shortLabel: 'Staff', icon: 'users' },
+        { id: 'logs', label: 'Audit Logs', shortLabel: 'Logs', icon: 'history' },
+        { id: 'backup', label: 'Backup & Sync', shortLabel: 'Sync', icon: 'cloud-upload' }
+      ];
+
+      document.getElementById('app').innerHTML = `
+        <div class="flex-1 flex flex-col lg:flex-row min-h-screen">
+          <!-- SIDEBAR (DESKTOP) -->
+          <aside class="hidden lg:flex lg:flex-col lg:w-64 bg-emerald-950 text-white shrink-0 sticky top-0 h-screen">
+            <div class="p-5 border-b border-emerald-900 flex items-center gap-3">
+              <div class="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center">
+                <i data-lucide="sprout" class="w-6 h-6 text-emerald-300"></i>
+              </div>
+              <div class="min-w-0">
+                <h1 class="font-extrabold text-sm leading-tight truncate">J&amp;R Veg &amp; Spices</h1>
+                <p class="text-[11px] text-emerald-300 truncate">Admin Portal</p>
+              </div>
+            </div>
+            <nav class="flex-1 p-3 space-y-1 overflow-y-auto">
+              ${navItems.map(n => `
+                <button onclick="switchTab('${n.id}')"
+                  class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${activeTab === n.id ? 'bg-emerald-600 text-white shadow' : 'text-emerald-100/80 hover:bg-emerald-900 hover:text-white'}">
+                  <i data-lucide="${n.icon}" class="w-4 h-4 shrink-0"></i>
+                  <span>${n.label}</span>
+                </button>
+              `).join('')}
+            </nav>
+            <div class="p-4 border-t border-emerald-900 space-y-2">
+              <div class="text-xs px-1">
+                <p class="font-bold truncate">${escapeHtml(currentUser.name)}</p>
+                <p class="text-[10px] text-emerald-300 uppercase">Owner / Admin</p>
+              </div>
+              <button onclick="logout()" class="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-emerald-900 hover:bg-red-600 text-xs font-semibold transition">
+                <i data-lucide="log-out" class="w-3.5 h-3.5"></i> Sign Out
+              </button>
+            </div>
+          </aside>
+
+          <!-- MAIN CONTENT -->
+          <div class="flex-1 flex flex-col min-w-0 pb-20 lg:pb-8">
+            <header class="lg:hidden sticky top-0 z-20 bg-emerald-900 text-white px-4 py-3 flex items-center justify-between shadow">
+              <div class="flex items-center gap-2">
+                <i data-lucide="sprout" class="w-5 h-5 text-emerald-300"></i>
+                <span class="font-bold text-sm">J&amp;R Veg &amp; Spices</span>
+              </div>
+              <button onclick="logout()" class="p-2 rounded-lg bg-emerald-800 hover:bg-red-600">
+                <i data-lucide="log-out" class="w-4 h-4"></i>
+              </button>
+            </header>
+
+            <main id="main-content" class="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto"></main>
+          </div>
+
+          <!-- BOTTOM NAV (MOBILE) -->
+          <nav class="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 flex items-center justify-around px-1 py-1.5 shadow-lg">
+            ${navItems.map(n => `
+              <button onclick="switchTab('${n.id}')"
+                class="flex flex-col items-center justify-center px-1.5 py-1 rounded-xl text-[10px] font-bold transition ${activeTab === n.id ? 'text-emerald-700 bg-emerald-50' : 'text-slate-500 hover:text-slate-800'}">
+                <i data-lucide="${n.icon}" class="w-4 h-4 mb-0.5"></i>
+                <span>${n.shortLabel}</span>
+              </button>
+            `).join('')}
+          </nav>
+        </div>
+      `;
+
+      renderActiveTab();
+      if (window.lucide) lucide.createIcons();
+    }
+
+    // Attendance Status Helper based on Cutoff Time
+    function getStatusFromTimeIn(time24) {
+      if (!time24 || typeof time24 !== 'string' || !time24.trim()) return 'Absent';
+      const cutoff = db?.settings?.presentCutoffTime || '08:30';
+      return time24 <= cutoff ? 'Present' : 'Half Day';
+    }
+
+    function updatePresentCutoff(newCutoff) {
+      if (!newCutoff) return;
+      db.settings.presentCutoffTime = newCutoff;
+      addLog('Attendance', 'CUTOFF_UPDATE', `Updated Present Cutoff Time to ${formatTime12Hr(newCutoff)}`);
+      saveDB();
+      showToast(`Present cutoff updated to ${formatTime12Hr(newCutoff)}`, 'success');
+      renderActiveTab();
+    }
+
+    // Staff Dashboard Live Clock Timer
+    let staffClockTimer = null;
+    function startStaffClock() {
+      if (staffClockTimer) clearInterval(staffClockTimer);
+      const updateClock = () => {
+        const el = document.getElementById('staff-live-clock');
+        if (!el) return;
+        const now = new Date();
+        const t24 = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+        const sec = String(now.getSeconds()).padStart(2, '0');
+        el.textContent = `${formatTime12Hr(t24)} (${sec}s)`;
+      };
+      updateClock();
+      staffClockTimer = setInterval(updateClock, 1000);
+    }
+
+    /*************************************************************************
+     * STAFF DASHBOARD (LOCKED TODAY'S ATTENDANCE + CHECK-IN TIME + NET PAY)
+     *************************************************************************/
+    function renderStaffDashboard() {
+      const staff = db.staff.find(s => s.id === currentUser.staffId);
+      if (!staff) return logout();
+
+      const today = todayStr();
+      const todayEntry = getAttendanceEntry(today, staff.id);
+      const todayStatus = todayEntry.status;
+      const todayTimeFormatted = todayEntry.timeIn ? formatTime12Hr(todayEntry.timeIn) : '';
+      const cutoffTime = db.settings?.presentCutoffTime || '08:30';
+      const cutoffFormatted = formatTime12Hr(cutoffTime);
+      const p = calcStaffPayroll(staff, payrollStart, payrollEnd);
+      const myHistory = (db.bonusValeHistory || []).filter(h => h.staffId === staff.id);
+      const myTimeLogs = p.attendanceLogs.slice().reverse();
+
+      document.getElementById('app').innerHTML = `
+        <div class="min-h-screen bg-slate-100 flex flex-col">
+          <header class="bg-emerald-900 text-white px-4 py-4 shadow sticky top-0 z-20">
+            <div class="max-w-3xl mx-auto flex items-center justify-between">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-emerald-700 flex items-center justify-center font-extrabold text-lg">
+                  ${escapeHtml(staff.name.charAt(0).toUpperCase())}
+                </div>
+                <div>
+                  <h1 class="font-bold text-base leading-tight">Maayong Adlaw, ${escapeHtml(staff.name)}!</h1>
+                  <p class="text-xs text-emerald-200">J&amp;R Vegetables &amp; Spices Staff Portal</p>
+                </div>
+              </div>
+              <button onclick="logout()" class="px-3 py-2 rounded-xl bg-emerald-800 hover:bg-red-600 text-xs font-semibold flex items-center gap-1.5">
+                <i data-lucide="log-out" class="w-3.5 h-3.5"></i> Logout
+              </button>
+            </div>
+          </header>
+
+          <main class="flex-1 max-w-3xl w-full mx-auto p-4 sm:p-6 space-y-5">
+            <!-- TODAY ATTENDANCE (LOCKED) -->
+            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div>
+                  <h2 class="font-bold text-slate-800 flex items-center gap-2">
+                    <i data-lucide="calendar-check" class="w-5 h-5 text-emerald-600"></i> Today's Attendance (${today})
+                  </h2>
+                  <p class="text-xs text-slate-500">Time In on/before <strong>${cutoffFormatted}</strong> = <strong>Present</strong> (${formatPHP(staff.rate)}); after <strong>${cutoffFormatted}</strong> = <strong>Half Day</strong> (${formatPHP(staff.rate * 0.5)}).</p>
+                </div>
+                <span class="px-3 py-1 rounded-full text-xs font-bold ${todayStatus ? (todayStatus === 'Present' ? 'bg-emerald-100 text-emerald-800' : todayStatus === 'Half Day' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700') : 'bg-amber-100 text-amber-800'}">
+                  ${todayStatus ? `Locked: ${todayStatus}${todayTimeFormatted ? ` • ${todayTimeFormatted}` : ''}` : 'Not Submitted'}
+                </span>
+              </div>
+              ${todayStatus ? `
+                <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-sm text-emerald-900 flex items-center gap-2.5">
+                  <i data-lucide="lock" class="w-4 h-4 text-emerald-700 shrink-0"></i>
+                  <span>Recorded as <strong>${todayStatus}</strong>${todayTimeFormatted ? ` • Checked in at <strong>${todayTimeFormatted}</strong>` : ''}. Contact Admin if a correction is needed.</span>
+                </div>
+              ` : `
+                <button onclick="staffTimeInNow('${staff.id}')" class="w-full py-5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold shadow-lg flex flex-col items-center justify-center gap-1 transition">
+                  <div class="flex items-center gap-2 text-lg sm:text-xl">
+                    <i data-lucide="clock" class="w-6 h-6"></i>
+                    <span>TIME IN NOW</span>
+                  </div>
+                  <span id="staff-live-clock" class="text-xs sm:text-sm font-mono font-bold bg-white/15 px-3 py-0.5 rounded-full">--:-- --</span>
+                  <span class="text-[11px] text-emerald-100 font-medium">Auto-detects Present (≤ ${cutoffFormatted}) or Half Day (&gt; ${cutoffFormatted})</span>
+                </button>
+              `}
+            </section>
+
+            <!-- PERIOD FILTER -->
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-bold uppercase text-slate-500">Payroll Period</span>
+              <div class="flex items-center gap-2">
+                <input type="date" value="${payrollStart}" onchange="payrollStart=this.value; renderStaffDashboard();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold" />
+                <span class="text-slate-400 text-xs">to</span>
+                <input type="date" value="${payrollEnd}" onchange="payrollEnd=this.value; renderStaffDashboard();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold" />
+              </div>
+            </div>
+
+            <!-- CELEBRATORY NET PAY CARD -->
+            <section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-600 via-emerald-700 to-teal-900 text-white p-6 sm:p-8 shadow-xl text-center space-y-2">
+              <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 text-emerald-100 text-xs font-bold uppercase tracking-wider">
+                <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Your Take-Home Pay
+              </div>
+              <p class="text-xs text-emerald-100">NET PAY (${payrollStart} to ${payrollEnd})</p>
+              <div class="text-4xl sm:text-6xl font-black tracking-tight py-1">${formatPHP(p.netPay)}</div>
+              <p class="text-xs text-emerald-100/90">Salamat gid sa imo sipag sa J&amp;R Store!</p>
+            </section>
+
+            <!-- BREAKDOWN -->
+            <section class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div class="bg-white rounded-2xl p-4 border border-slate-200">
+                <p class="text-[11px] font-bold uppercase text-slate-400">Days Present</p>
+                <p class="text-xl font-extrabold text-slate-800 mt-1">${p.presentDays} <span class="text-xs font-normal text-slate-400">Full</span></p>
+                <p class="text-[11px] text-amber-600 font-semibold">${p.halfDays} Half Day</p>
+              </div>
+              <div class="bg-white rounded-2xl p-4 border border-slate-200">
+                <p class="text-[11px] font-bold uppercase text-slate-400">Gross Pay</p>
+                <p class="text-xl font-extrabold text-emerald-700 mt-1">${formatPHP(p.grossPay)}</p>
+                <p class="text-[11px] text-slate-400">₱${p.rate}/day</p>
+              </div>
+              <div class="bg-white rounded-2xl p-4 border border-slate-200">
+                <p class="text-[11px] font-bold uppercase text-slate-400">Total Bonus</p>
+                <p class="text-xl font-extrabold text-blue-600 mt-1">+${formatPHP(p.totalBonus)}</p>
+              </div>
+              <div class="bg-white rounded-2xl p-4 border border-slate-200">
+                <p class="text-[11px] font-bold uppercase text-slate-400">Total Vale</p>
+                <p class="text-xl font-extrabold text-red-600 mt-1">-${formatPHP(p.totalVale)}</p>
+              </div>
+            </section>
+
+            <!-- MY ATTENDANCE & CHECK-IN TIME LOG -->
+            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                <h2 class="font-bold text-slate-800 flex items-center gap-2 text-sm">
+                  <i data-lucide="clock" class="w-4 h-4 text-emerald-600"></i> My Attendance &amp; Check-In Time Log
+                </h2>
+                <span class="text-xs text-slate-400 font-semibold">${myTimeLogs.length} day(s)</span>
+              </div>
+              <div class="overflow-x-auto max-h-56 overflow-y-auto">
+                <table class="w-full text-sm">
+                  <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0">
+                    <tr>
+                      <th class="text-left px-4 py-2.5">Date</th>
+                      <th class="text-left px-4 py-2.5">Status</th>
+                      <th class="text-right px-4 py-2.5">Time In</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${myTimeLogs.length === 0 ? '<tr><td colspan="3" class="px-4 py-6 text-center text-slate-400 text-xs">No attendance logs in selected period.</td></tr>' : myTimeLogs.map(row => `
+                      <tr>
+                        <td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(row.date)}</td>
+                        <td class="px-4 py-2.5">
+                          <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${row.status === 'Present' ? 'bg-emerald-100 text-emerald-800' : row.status === 'Half Day' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700'}">
+                            ${escapeHtml(row.status)}
+                          </span>
+                        </td>
+                        <td class="px-4 py-2.5 text-right font-mono text-xs font-bold text-slate-700">
+                          ${row.timeIn ? formatTime12Hr(row.timeIn) : '--:--'}
+                        </td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <!-- MY BONUS & VALE HISTORY -->
+            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                <h2 class="font-bold text-slate-800 flex items-center gap-2 text-sm">
+                  <i data-lucide="receipt" class="w-4 h-4 text-emerald-600"></i> My Bonus &amp; Vale History
+                </h2>
+                <span class="text-xs text-slate-400 font-semibold">${myHistory.length} record(s)</span>
+              </div>
+              <div class="overflow-x-auto max-h-64 overflow-y-auto">
+                <table class="w-full text-sm">
+                  <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0">
+                    <tr>
+                      <th class="text-left px-4 py-2.5">Date</th>
+                      <th class="text-left px-4 py-2.5">Type</th>
+                      <th class="text-right px-4 py-2.5">Amount</th>
+                      <th class="text-left px-4 py-2.5">Note</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${myHistory.length === 0 ? '<tr><td colspan="4" class="px-4 py-6 text-center text-slate-400 text-xs">No bonus or vale records yet.</td></tr>' : myHistory.map(h => `
+                      <tr>
+                        <td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(h.date)}</td>
+                        <td class="px-4 py-2.5">
+                          <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${h.type === 'Bonus' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}">
+                            ${h.type === 'Bonus' ? 'BONUS (+)' : 'VALE (-)'}
+                          </span>
+                        </td>
+                        <td class="px-4 py-2.5 text-right font-bold ${h.type === 'Bonus' ? 'text-emerald-700' : 'text-red-600'}">
+                          ${h.type === 'Bonus' ? '+' : '-'}${formatPHP(h.amount)}
+                        </td>
+                        <td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(h.note || '-')}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <!-- STAFF CLOUD SYNC CARD -->
+            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2.5">
+                  <div class="w-9 h-9 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center">
+                    <i data-lucide="cloud" class="w-5 h-5"></i>
+                  </div>
+                  <div>
+                    <h2 class="font-bold text-slate-800 text-sm">Cloud Sync</h2>
+                    <p class="text-[11px] text-slate-500">Push attendance or pull latest payroll &amp; bonus/vale records.</p>
+                  </div>
+                </div>
+                <span class="cloud-sync-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600">
+                  <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span> ${db.settings?.lastSync ? 'Synced' : 'Idle'}
+                </span>
+              </div>
+              ${db.settings?.cloudSyncUrl ? `
+                <div class="grid grid-cols-2 gap-3">
+                  <button onclick="cloudSyncAction('push')" class="py-2.5 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm">
+                    <i data-lucide="cloud-upload" class="w-4 h-4"></i> Push to Cloud
+                  </button>
+                  <button onclick="cloudSyncAction('pull')" class="py-2.5 px-3 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5">
+                    <i data-lucide="cloud-download" class="w-4 h-4"></i> Pull from Cloud
+                  </button>
+                </div>
+                <p class="text-[11px] text-slate-400 text-center">Last sync: <span class="cloud-last-sync-text">${db.settings?.lastSync ? new Date(db.settings.lastSync).toLocaleString() : 'Never'}</span></p>
+              ` : `
+                <p class="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">Cloud Sync URL is not configured yet. Ask the Admin to set it up in Backup &amp; Sync.</p>
+              `}
+            </section>
+          </main>
+        </div>
+      `;
+      updateSyncStatusUI(db.settings?.cloudSyncUrl ? (syncState === 'syncing' ? 'syncing' : (db.settings?.lastSync ? 'synced' : 'idle')) : 'offline');
+      if (window.lucide) lucide.createIcons();
+      if (!todayStatus) startStaffClock();
+      else if (staffClockTimer) clearInterval(staffClockTimer);
+    }
+
+    function staffTimeInNow(staffId) {
+      const today = todayStr();
+      const existingEntry = getAttendanceEntry(today, staffId);
+      if (existingEntry.status) {
+        showToast('Attendance for today is already locked.', 'warning');
+        return;
+      }
+      const now = new Date();
+      const timeIn24 = currentTime24Str();
+      const timeIn12 = formatTime12Hr(timeIn24);
+      const status = getStatusFromTimeIn(timeIn24);
+      setAttendanceEntry(today, staffId, {
+        status,
+        timeIn: timeIn24,
+        timestamp: now.toISOString(),
+        updatedBy: currentUser.name
+      });
+      addLog('Attendance', 'STAFF_TIME_IN', `${currentUser.name} timed in at ${timeIn12} → auto-marked ${status} on ${today}`);
+      saveDB();
+      showToast(`Timed in at ${timeIn12} — Marked as ${status}!`, status === 'Present' ? 'success' : 'warning');
+      renderStaffDashboard();
+    }
+
+    /*************************************************************************
+     * TAB 1: SHIPMENTS & LANDED COST (SINGLE & BULK MULTI-ITEM)
+     *************************************************************************/
+    function renderShipmentsTab(container) {
+      let baseTotalAll = 0;
+      let expTotalAll = 0;
+      let landedTotalAll = 0;
+      db.shipments.forEach(s => {
+        const c = calcShipment(s);
+        baseTotalAll += c.baseCapital;
+        expTotalAll += c.totalExpenses;
+        landedTotalAll += c.totalLanded;
+      });
+
+      container.innerHTML = `
+        <div class="space-y-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-2xl font-extrabold text-slate-900">Shipments &amp; Landed Cost</h2>
+              <p class="text-sm text-slate-500">Manila purchases via Barko or Eroplano. Supports single &amp; bulk multi-item batches.</p>
+            </div>
+            <button onclick="openShipmentModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+              <i data-lucide="plus" class="w-4 h-4"></i> Add Shipment
+            </button>
+          </div>
+
+          <!-- SUMMARY TOTALS -->
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+              <p class="text-xs font-bold uppercase text-slate-400">Base Total Capital</p>
+              <p class="text-2xl font-black text-slate-900 mt-1">${formatPHP(baseTotalAll)}</p>
+            </div>
+            <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+              <p class="text-xs font-bold uppercase text-slate-400">Total Expenses</p>
+              <p class="text-2xl font-black text-amber-600 mt-1">${formatPHP(expTotalAll)}</p>
+            </div>
+            <div class="bg-emerald-900 text-white rounded-2xl p-5 shadow-md">
+              <p class="text-xs font-bold uppercase text-emerald-300">Total Landed as a Whole</p>
+              <p class="text-2xl font-black mt-1">${formatPHP(landedTotalAll)}</p>
+            </div>
+          </div>
+
+          <!-- SHIPMENT CARDS -->
+          <div class="space-y-4">
+            ${db.shipments.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-slate-200 p-10 text-center text-slate-400">No shipments yet. Click "+ Add Shipment" to begin.</div>
+            ` : db.shipments.map(sh => {
+              const c = calcShipment(sh);
+              const isBulk = c.items.length > 1;
+              return `
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                  <div class="px-5 py-3.5 bg-slate-50 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2.5">
+                      <span class="font-extrabold text-slate-900">${escapeHtml(sh.ref || sh.id)}</span>
+                      <span class="text-xs text-slate-500">${escapeHtml(sh.date)}</span>
+                      <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${sh.mode === 'Eroplano' ? 'bg-sky-100 text-sky-700' : 'bg-emerald-100 text-emerald-800'}">${escapeHtml(sh.mode)}</span>
+                      ${isBulk ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-700">BULK • ${c.items.length} items</span>` : ''}
+                      ${sh.notes ? `<span class="text-xs text-slate-400 italic">${escapeHtml(sh.notes)}</span>` : ''}
+                    </div>
+                    <div class="flex items-center gap-1">
+                      <button onclick="openShipmentModal('${sh.id}')" class="px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 inline-flex items-center gap-1">
+                        <i data-lucide="pencil" class="w-3.5 h-3.5"></i> Edit
+                      </button>
+                      <button onclick="deleteShipment('${sh.id}')" class="px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-600 hover:bg-red-50 hover:text-red-600 inline-flex items-center gap-1">
+                        <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Delete
+                      </button>
+                    </div>
+                  </div>
+                  <div class="overflow-x-auto">
+                    <table class="w-full text-xs sm:text-sm">
+                      <thead class="bg-white text-[11px] uppercase text-slate-400 border-b border-slate-100">
+                        <tr>
+                          <th class="text-left px-4 py-2.5">Item</th>
+                          <th class="text-right px-3 py-2.5">Qty (Bags)</th>
+                          <th class="text-right px-3 py-2.5">Total kg</th>
+                          <th class="text-right px-3 py-2.5">Price/kg</th>
+                          <th class="text-right px-3 py-2.5">Base Capital</th>
+                          <th class="text-right px-3 py-2.5">Alloc. Exp</th>
+                          <th class="text-right px-3 py-2.5 bg-emerald-50/70 text-emerald-900">Landed/kg</th>
+                          <th class="text-right px-3 py-2.5 bg-emerald-50/70 text-emerald-900">Landed/Bag</th>
+                          <th class="text-right px-4 py-2.5">Total Landed</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-slate-100">
+                        ${c.items.map(it => `
+                          <tr>
+                            <td class="px-4 py-2.5 font-bold text-slate-800">${escapeHtml(it.item)}</td>
+                            <td class="px-3 py-2.5 text-right">${it.quantity} <span class="text-[11px] text-slate-400">(${it.kgPerBag}/bg)</span></td>
+                            <td class="px-3 py-2.5 text-right">${it.itemKg.toLocaleString('en-PH')} kg</td>
+                            <td class="px-3 py-2.5 text-right">${formatPHP(it.pricePerKg)}</td>
+                            <td class="px-3 py-2.5 text-right font-medium">${formatPHP(it.itemBase)}</td>
+                            <td class="px-3 py-2.5 text-right text-amber-700">${formatPHP(it.allocatedExp)}</td>
+                            <td class="px-3 py-2.5 text-right font-bold text-emerald-800 bg-emerald-50/40">${formatPHP(it.landedPerKg)}</td>
+                            <td class="px-3 py-2.5 text-right font-bold text-emerald-800 bg-emerald-50/40">${formatPHP(it.landedPerBag)}</td>
+                            <td class="px-4 py-2.5 text-right font-black">${formatPHP(it.itemTotalLanded)}</td>
+                          </tr>
+                        `).join('')}
+                      </tbody>
+                      <tfoot class="bg-slate-50 border-t border-slate-200 text-xs font-bold">
+                        <tr>
+                          <td class="px-4 py-2.5 text-slate-600">Batch Total</td>
+                          <td class="px-3 py-2.5 text-right">${c.totalQty} bags</td>
+                          <td class="px-3 py-2.5 text-right">${c.totalKg.toLocaleString('en-PH')} kg</td>
+                          <td class="px-3 py-2.5 text-right text-slate-400">—</td>
+                          <td class="px-3 py-2.5 text-right">${formatPHP(c.baseCapital)}</td>
+                          <td class="px-3 py-2.5 text-right text-amber-700" title="Ship: ${formatPHP(c.shippingFee)} | Truck: ${formatPHP(c.trucking)} | Labor: ${formatPHP(c.labor)}">${formatPHP(c.totalExpenses)}</td>
+                          <td class="px-3 py-2.5 text-right text-emerald-800">${formatPHP(c.landedPerKg)}</td>
+                          <td class="px-3 py-2.5 text-right text-emerald-800">${formatPHP(c.landedPerBag)}</td>
+                          <td class="px-4 py-2.5 text-right text-emerald-900 text-sm font-black">${formatPHP(c.totalLanded)}</td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderShipmentItemRows() {
+      const wrap = document.getElementById('shp-items-container');
+      if (!wrap) return;
+      wrap.innerHTML = modalShipmentItems.map((it, idx) => `
+        <div class="grid grid-cols-12 gap-2 items-end bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+          <div class="col-span-12 sm:col-span-4">
+            <label class="text-[10px] font-bold uppercase text-slate-500">Item Name</label>
+            <input type="text" list="jr-item-presets" value="${escapeHtml(it.item)}" placeholder="Select or type item"
+              oninput="modalShipmentItems[${idx}].item=this.value; previewShp();"
+              class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold" />
+          </div>
+          <div class="col-span-4 sm:col-span-2">
+            <label class="text-[10px] font-bold uppercase text-slate-500">Bags</label>
+            <input type="number" min="1" value="${it.quantity}"
+              oninput="modalShipmentItems[${idx}].quantity=Number(this.value||0); previewShp();"
+              class="w-full mt-0.5 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold" />
+          </div>
+          <div class="col-span-4 sm:col-span-2">
+            <label class="text-[10px] font-bold uppercase text-slate-500">kg/Bag</label>
+            <input type="number" min="0.1" step="0.1" value="${it.kgPerBag}"
+              oninput="modalShipmentItems[${idx}].kgPerBag=Number(this.value||0); previewShp();"
+              class="w-full mt-0.5 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold" />
+          </div>
+          <div class="col-span-4 sm:col-span-3">
+            <label class="text-[10px] font-bold uppercase text-slate-500">Price/kg (₱)</label>
+            <input type="number" min="0" step="0.01" value="${it.pricePerKg}"
+              oninput="modalShipmentItems[${idx}].pricePerKg=Number(this.value||0); previewShp();"
+              class="w-full mt-0.5 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold" />
+          </div>
+          <div class="col-span-12 sm:col-span-1 flex justify-end">
+            ${modalShipmentItems.length > 1 ? `
+              <button type="button" onclick="removeShipmentItemRow(${idx})" class="p-1.5 rounded-lg text-red-500 hover:bg-red-50" title="Remove row">
+                <i data-lucide="trash-2" class="w-4 h-4"></i>
+              </button>
+            ` : `<span class="p-1.5 text-slate-300"><i data-lucide="lock" class="w-3.5 h-3.5"></i></span>`}
+          </div>
+        </div>
+      `).join('');
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function addShipmentItemRow() {
+      modalShipmentItems.push({ item: 'Luzon Medium', quantity: 10, kgPerBag: 28, pricePerKg: 70 });
+      renderShipmentItemRows();
+      previewShp();
+    }
+
+    function removeShipmentItemRow(idx) {
+      if (modalShipmentItems.length <= 1) return;
+      modalShipmentItems.splice(idx, 1);
+      renderShipmentItemRows();
+      previewShp();
+    }
+
+    function openShipmentModal(editId = null) {
+      const existing = editId ? db.shipments.find(s => s.id === editId) : null;
+      modalShipmentItems = existing
+        ? normalizeShipmentItems(existing).map(it => ({ ...it }))
+        : [{ item: 'Luzon De Uno', quantity: 10, kgPerBag: 28, pricePerKg: 70 }];
+
+      openModal(`
+        <datalist id="jr-item-presets">
+          ${DEFAULT_ITEMS.map(it => `<option value="${it}"></option>`).join('')}
+        </datalist>
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 class="text-lg font-extrabold">${existing ? 'Edit Shipment' : 'Add Shipment (Single or Bulk Multi-Item)'}</h3>
+              <p class="text-xs text-slate-500">Shared expenses are allocated proportionally by weight (kg).</p>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <form id="shp-form" class="space-y-4">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label class="text-xs font-bold text-slate-600">Date</label>
+                <input id="shp-date" type="date" required value="${existing ? existing.date : todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Mode</label>
+                <select id="shp-mode" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                  <option value="Barko" ${existing?.mode === 'Barko' ? 'selected' : ''}>Barko (Sea)</option>
+                  <option value="Eroplano" ${existing?.mode === 'Eroplano' ? 'selected' : ''}>Eroplano (Air)</option>
+                </select>
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Reference</label>
+                <input id="shp-ref" type="text" value="${existing ? escapeHtml(existing.ref || '') : ''}" placeholder="e.g. MNL-BRK-106" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Notes</label>
+                <input id="shp-notes" type="text" value="${existing ? escapeHtml(existing.notes || '') : ''}" placeholder="Optional" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+              </div>
+            </div>
+
+            <!-- BULK ITEM ROWS -->
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <label class="text-xs font-extrabold uppercase tracking-wider text-slate-700">Shipment Items</label>
+                <button type="button" onclick="addShipmentItemRow()" class="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold inline-flex items-center gap-1 border border-indigo-200">
+                  <i data-lucide="plus" class="w-3.5 h-3.5"></i> Add Item Row
+                </button>
+              </div>
+              <div id="shp-items-container" class="space-y-2 max-h-56 overflow-y-auto pr-1"></div>
+            </div>
+
+            <!-- SHARED EXPENSES -->
+            <div class="grid grid-cols-3 gap-3 bg-amber-50 p-3 rounded-xl border border-amber-200">
+              <div>
+                <label class="text-[11px] font-bold text-amber-900">Shipping Fee (₱)</label>
+                <input id="shp-ship" type="number" min="0" step="0.01" value="${existing ? existing.shippingFee : 0}" oninput="previewShp()" class="w-full mt-1 px-2.5 py-1.5 rounded-lg border border-amber-200 bg-white text-sm" />
+              </div>
+              <div>
+                <label class="text-[11px] font-bold text-amber-900">Trucking pa Port</label>
+                <input id="shp-truck" type="number" min="0" step="0.01" value="${existing ? existing.trucking : 0}" oninput="previewShp()" class="w-full mt-1 px-2.5 py-1.5 rounded-lg border border-amber-200 bg-white text-sm" />
+              </div>
+              <div>
+                <label class="text-[11px] font-bold text-amber-900">Labor (₱)</label>
+                <input id="shp-labor" type="number" min="0" step="0.01" value="${existing ? existing.labor : 0}" oninput="previewShp()" class="w-full mt-1 px-2.5 py-1.5 rounded-lg border border-amber-200 bg-white text-sm" />
+              </div>
+            </div>
+
+            <!-- LIVE PREVIEW BAR -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-emerald-950 text-white p-3.5 rounded-xl text-center">
+              <div><p class="text-[10px] text-emerald-300 uppercase">Total Weight</p><p id="p-kg" class="text-sm font-bold">0 kg</p></div>
+              <div><p class="text-[10px] text-emerald-300 uppercase">Base Capital</p><p id="p-base" class="text-sm font-bold">₱0.00</p></div>
+              <div><p class="text-[10px] text-emerald-300 uppercase">Total Expenses</p><p id="p-exp" class="text-sm font-bold">₱0.00</p></div>
+              <div><p class="text-[10px] text-emerald-200 uppercase font-bold">Total Landed</p><p id="p-landed" class="text-base font-black text-emerald-300">₱0.00</p></div>
+            </div>
+
+            <div class="flex justify-end gap-2">
+              <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold">Save Shipment</button>
+            </div>
+          </form>
+        </div>
+      `, 'max-w-2xl');
+
+      window.previewShp = () => {
+        const c = calcShipment({
+          items: modalShipmentItems,
+          shippingFee: document.getElementById('shp-ship')?.value || 0,
+          trucking: document.getElementById('shp-truck')?.value || 0,
+          labor: document.getElementById('shp-labor')?.value || 0
+        });
+        const pKg = document.getElementById('p-kg');
+        if (pKg) pKg.textContent = `${c.totalKg.toLocaleString('en-PH')} kg`;
+        document.getElementById('p-base').textContent = formatPHP(c.baseCapital);
+        document.getElementById('p-exp').textContent = formatPHP(c.totalExpenses);
+        document.getElementById('p-landed').textContent = formatPHP(c.totalLanded);
+      };
+
+      renderShipmentItemRows();
+      previewShp();
+
+      document.getElementById('shp-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const cleanedItems = modalShipmentItems
+          .map(it => ({
+            item: String(it.item || '').trim() || 'Custom Item',
+            quantity: Number(it.quantity || 0),
+            kgPerBag: Number(it.kgPerBag || 0),
+            pricePerKg: Number(it.pricePerKg || 0)
+          }))
+          .filter(it => it.quantity > 0);
+        if (cleanedItems.length === 0) {
+          showToast('Please add at least one item with quantity > 0.', 'error');
+          return;
+        }
+        const rec = {
+          id: existing ? existing.id : uid('SHP'),
+          date: document.getElementById('shp-date').value,
+          ref: document.getElementById('shp-ref').value.trim() || `SHP-${todayStr().replace(/-/g, '')}`,
+          mode: document.getElementById('shp-mode').value,
+          notes: document.getElementById('shp-notes').value.trim(),
+          shippingFee: Number(document.getElementById('shp-ship').value || 0),
+          trucking: Number(document.getElementById('shp-truck').value || 0),
+          labor: Number(document.getElementById('shp-labor').value || 0),
+          items: cleanedItems
+        };
+        const summaryLabel = cleanedItems.map(i => `${i.item} (${i.quantity})`).join(', ');
+        if (existing) {
+          const idx = db.shipments.findIndex(s => s.id === existing.id);
+          db.shipments[idx] = rec;
+          addLog('Shipments', 'EDIT', `Updated shipment ${rec.ref}: ${summaryLabel}`);
+        } else {
+          db.shipments.unshift(rec);
+          addLog('Shipments', 'ADD', `Added shipment ${rec.ref}: ${summaryLabel}`);
+        }
+        saveDB();
+        closeModal();
+        showToast('Shipment saved!', 'success');
+        renderActiveTab();
+      });
+    }
+
+    function deleteShipment(id) {
+      const target = db.shipments.find(s => s.id === id);
+      if (!target) return;
+      db.shipments = db.shipments.filter(s => s.id !== id);
+      addLog('Shipments', 'DELETE', `Deleted shipment: ${target.ref || target.id} (${target.date})`);
+      saveDB();
+      showToast('Shipment deleted.', 'info');
+      renderActiveTab();
+    }
+
+    /*************************************************************************
+     * TAB 2: STOCK MOVEMENTS
+     *************************************************************************/
+    function renderStockTab(container) {
+      const summary = getStockSummary();
+      container.innerHTML = `
+        <div class="space-y-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-2xl font-extrabold text-slate-900">Stock Movements</h2>
+              <p class="text-sm text-slate-500">Live stock connected to shipments (Stock In / Stock Out).</p>
+            </div>
+            <button onclick="openStockModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+              <i data-lucide="plus" class="w-4 h-4"></i> Record Movement
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            ${summary.map(s => `
+              <div class="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-sm">
+                <p class="text-xs font-bold text-slate-700 truncate">${escapeHtml(s.item)}</p>
+                <p class="text-xl font-black text-emerald-700 mt-1">${s.remainingBags} <span class="text-xs font-normal text-slate-400">bags</span></p>
+                <p class="text-[11px] text-slate-500">${s.remainingKg} kg left</p>
+              </div>
+            `).join('')}
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100">
+                  <tr>
+                    <th class="text-left px-4 py-3">Date</th>
+                    <th class="text-left px-4 py-3">Type</th>
+                    <th class="text-left px-4 py-3">Item</th>
+                    <th class="text-left px-4 py-3">Shipment</th>
+                    <th class="text-right px-4 py-3">Bags</th>
+                    <th class="text-right px-4 py-3">Weight (kg)</th>
+                    <th class="text-left px-4 py-3">Notes</th>
+                    <th class="text-right px-4 py-3">Actions</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${db.stockMovements.map(m => {
+                    const linkedShp = m.shipmentId ? db.shipments.find(s => s.id === m.shipmentId) : null;
+                    return `
+                      <tr>
+                        <td class="px-4 py-3 whitespace-nowrap">${escapeHtml(m.date)}</td>
+                        <td class="px-4 py-3">
+                          <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${m.type === 'IN' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}">
+                            ${m.type === 'IN' ? 'STOCK IN' : 'STOCK OUT'}
+                          </span>
+                        </td>
+                        <td class="px-4 py-3 font-bold">${escapeHtml(m.item)}</td>
+                        <td class="px-4 py-3 text-xs text-slate-500">${linkedShp ? escapeHtml(linkedShp.ref || linkedShp.id) : '<span class="text-slate-400">Manual</span>'}</td>
+                        <td class="px-4 py-3 text-right font-semibold">${m.bags}</td>
+                        <td class="px-4 py-3 text-right">${m.kg} kg</td>
+                        <td class="px-4 py-3 text-xs text-slate-500">${escapeHtml(m.notes || '-')}</td>
+                        <td class="px-4 py-3 text-right whitespace-nowrap">
+                          <button onclick="openStockModal('${m.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                          <button onclick="deleteStock('${m.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function openStockModal(editId = null) {
+      const existing = editId ? db.stockMovements.find(m => m.id === editId) : null;
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <h3 class="text-lg font-extrabold">${existing ? 'Edit Stock Movement' : 'Record Stock Movement'}</h3>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <form id="stk-form" class="space-y-4">
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="text-xs font-bold text-slate-600">Date</label>
+                <input id="stk-date" type="date" required value="${existing ? existing.date : todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Type</label>
+                <select id="stk-type" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                  <option value="IN" ${existing?.type === 'IN' ? 'selected' : ''}>Stock In</option>
+                  <option value="OUT" ${existing?.type === 'OUT' ? 'selected' : ''}>Stock Out</option>
+                </select>
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="text-xs font-bold text-slate-600">Linked Shipment</label>
+                <select id="stk-shp" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                  <option value="">-- Manual --</option>
+                  ${db.shipments.map(s => `<option value="${s.id}" ${existing?.shipmentId === s.id ? 'selected' : ''}>${escapeHtml(getShipmentLabel(s))}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Item</label>
+                <select id="stk-item" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                  ${DEFAULT_ITEMS.map(it => `<option value="${it}" ${existing?.item === it ? 'selected' : ''}>${it}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="text-xs font-bold text-slate-600">Bags</label>
+                <input id="stk-bags" type="number" min="0" step="0.5" required value="${existing ? existing.bags : 1}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Weight (kg)</label>
+                <input id="stk-kg" type="number" min="0" step="0.1" required value="${existing ? existing.kg : 28}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+              </div>
+            </div>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Notes</label>
+              <input id="stk-notes" type="text" value="${existing ? escapeHtml(existing.notes || '') : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+            </div>
+            <div class="flex justify-end gap-2">
+              <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save</button>
+            </div>
+          </form>
+        </div>
+      `, 'max-w-md');
+
+      document.getElementById('stk-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const rec = {
+          id: existing ? existing.id : uid('STK'),
+          date: document.getElementById('stk-date').value,
+          type: document.getElementById('stk-type').value,
+          shipmentId: document.getElementById('stk-shp').value,
+          item: document.getElementById('stk-item').value,
+          bags: Number(document.getElementById('stk-bags').value || 0),
+          kg: Number(document.getElementById('stk-kg').value || 0),
+          notes: document.getElementById('stk-notes').value.trim()
+        };
+        if (existing) {
+          const i = db.stockMovements.findIndex(m => m.id === existing.id);
+          db.stockMovements[i] = rec;
+          addLog('Stock', 'EDIT', `Edited ${rec.type} ${rec.bags} bags of ${rec.item}`);
+        } else {
+          db.stockMovements.unshift(rec);
+          addLog('Stock', 'ADD', `Recorded ${rec.type} ${rec.bags} bags of ${rec.item}`);
+        }
+        saveDB();
+        closeModal();
+        showToast('Stock movement saved!', 'success');
+        renderActiveTab();
+      });
+    }
+
+    function deleteStock(id) {
+      db.stockMovements = db.stockMovements.filter(m => m.id !== id);
+      addLog('Stock', 'DELETE', `Deleted stock movement ${id}`);
+      saveDB();
+      showToast('Stock movement deleted.', 'info');
+      renderActiveTab();
+    }
+
+    /*************************************************************************
+     * TAB 3: CASH AUDITS & DENOMINATION CALCULATOR
+     *************************************************************************/
+    function renderCashTab(container) {
+      container.innerHTML = `
+        <div class="space-y-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-2xl font-extrabold text-slate-900">Cash Audits</h2>
+              <p class="text-sm text-slate-500">PHP denomination calculator with Short / Over (Sobra) / Balanced status.</p>
+            </div>
+            <button onclick="openCashAuditModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+              <i data-lucide="calculator" class="w-4 h-4"></i> New Cash Audit
+            </button>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100">
+                  <tr>
+                    <th class="text-left px-4 py-3">Date</th>
+                    <th class="text-right px-4 py-3">Expected</th>
+                    <th class="text-right px-4 py-3">Actual</th>
+                    <th class="text-right px-4 py-3">Variance</th>
+                    <th class="text-center px-4 py-3">Status</th>
+                    <th class="text-left px-4 py-3">Notes</th>
+                    <th class="text-right px-4 py-3">Actions</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${db.cashAudits.map(a => {
+                    const badge = a.variance < 0
+                      ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-100 text-red-700">SHORT</span>'
+                      : a.variance > 0
+                        ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">OVER / SOBRA</span>'
+                        : '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-100 text-blue-700">BALANCED</span>';
+                    return `
+                      <tr>
+                        <td class="px-4 py-3 font-medium">${escapeHtml(a.date)}</td>
+                        <td class="px-4 py-3 text-right">${formatPHP(a.expectedCash)}</td>
+                        <td class="px-4 py-3 text-right font-bold">${formatPHP(a.actualCash)}</td>
+                        <td class="px-4 py-3 text-right font-bold ${a.variance < 0 ? 'text-red-600' : a.variance > 0 ? 'text-emerald-700' : 'text-blue-600'}">${formatPHP(a.variance)}</td>
+                        <td class="px-4 py-3 text-center">${badge}</td>
+                        <td class="px-4 py-3 text-xs text-slate-500">${escapeHtml(a.notes || '-')}</td>
+                        <td class="px-4 py-3 text-right whitespace-nowrap">
+                          <button onclick="openCashAuditModal('${a.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                          <button onclick="deleteCashAudit('${a.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function openCashAuditModal(editId = null) {
+      const existing = editId ? db.cashAudits.find(a => a.id === editId) : null;
+      const denoms = existing?.denominations || {};
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <h3 class="text-lg font-extrabold">${existing ? 'Edit Cash Audit' : 'Cash Denomination Calculator'}</h3>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <form id="csh-form" class="space-y-4">
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="text-xs font-bold text-slate-600">Date</label>
+                <input id="csh-date" type="date" required value="${existing ? existing.date : todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Expected Cash (₱)</label>
+                <input id="csh-exp" type="number" step="0.01" value="${existing ? existing.expectedCash : 0}" oninput="calcAuditPreview()" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" />
+              </div>
+            </div>
+            <div class="grid grid-cols-3 sm:grid-cols-5 gap-2.5 bg-slate-50 p-3 rounded-xl border border-slate-200">
+              ${DENOMINATIONS.map(d => `
+                <div>
+                  <label class="text-[11px] font-bold text-slate-600">₱${d}</label>
+                  <input type="number" min="0" step="1" data-denom="${d}" value="${denoms[d] || 0}" oninput="calcAuditPreview()" class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold" />
+                </div>
+              `).join('')}
+            </div>
+            <div class="grid grid-cols-3 gap-2 bg-slate-900 text-white p-4 rounded-xl text-center">
+              <div><p class="text-[10px] text-slate-400 uppercase">Actual</p><p id="a-act" class="text-base font-black">₱0.00</p></div>
+              <div><p class="text-[10px] text-slate-400 uppercase">Variance</p><p id="a-var" class="text-base font-black">₱0.00</p></div>
+              <div><p class="text-[10px] text-slate-400 uppercase">Status</p><p id="a-st" class="text-sm font-bold mt-0.5">BALANCED</p></div>
+            </div>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Notes</label>
+              <input id="csh-notes" type="text" value="${existing ? escapeHtml(existing.notes || '') : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+            </div>
+            <div class="flex justify-end gap-2">
+              <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save Audit</button>
+            </div>
+          </form>
+        </div>
+      `, 'max-w-lg');
+
+      window.calcAuditPreview = () => {
+        let actual = 0;
+        document.querySelectorAll('[data-denom]').forEach(inp => {
+          actual += Number(inp.dataset.denom) * Number(inp.value || 0);
+        });
+        const expected = Number(document.getElementById('csh-exp').value || 0);
+        const variance = actual - expected;
+        document.getElementById('a-act').textContent = formatPHP(actual);
+        document.getElementById('a-var').textContent = formatPHP(variance);
+        const st = document.getElementById('a-st');
+        st.textContent = variance < 0 ? 'SHORT' : variance > 0 ? 'OVER / SOBRA' : 'BALANCED';
+      };
+      calcAuditPreview();
+
+      document.getElementById('csh-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const denomObj = {};
+        let actual = 0;
+        document.querySelectorAll('[data-denom]').forEach(inp => {
+          const cnt = Number(inp.value || 0);
+          denomObj[inp.dataset.denom] = cnt;
+          actual += Number(inp.dataset.denom) * cnt;
+        });
+        const expected = Number(document.getElementById('csh-exp').value || 0);
+        const rec = {
+          id: existing ? existing.id : uid('AUD'),
+          date: document.getElementById('csh-date').value,
+          auditor: currentUser.name,
+          expectedCash: expected,
+          actualCash: actual,
+          variance: actual - expected,
+          notes: document.getElementById('csh-notes').value.trim(),
+          denominations: denomObj
+        };
+        if (existing) {
+          const i = db.cashAudits.findIndex(a => a.id === existing.id);
+          db.cashAudits[i] = rec;
+          addLog('Cash Audit', 'EDIT', `Updated cash audit for ${rec.date}`);
+        } else {
+          db.cashAudits.unshift(rec);
+          addLog('Cash Audit', 'ADD', `Saved cash audit (${formatPHP(rec.variance)}) for ${rec.date}`);
+        }
+        saveDB();
+        closeModal();
+        showToast('Cash audit saved!', 'success');
+        renderActiveTab();
+      });
+    }
+
+    function deleteCashAudit(id) {
+      db.cashAudits = db.cashAudits.filter(a => a.id !== id);
+      addLog('Cash Audit', 'DELETE', `Deleted cash audit ${id}`);
+      saveDB();
+      showToast('Audit deleted.', 'info');
+      renderActiveTab();
+    }
+
+    /*************************************************************************
+     * TAB 4: STAFF, ATTENDANCE, TIME LOG, PAYROLL, BONUS/VALE & LOGINS
+     *************************************************************************/
+    function renderStaffTab(container) {
+      const payrollRows = db.staff.map(s => calcStaffPayroll(s, payrollStart, payrollEnd));
+      const timeLogRows = buildTimeLogRows(timeLogStart, timeLogEnd, timeLogStaffFilter);
+      const filteredBV = (db.bonusValeHistory || []).filter(h => {
+        const ms = bvFilterStaff === 'ALL' || h.staffId === bvFilterStaff;
+        const mt = bvFilterType === 'ALL' || h.type === bvFilterType;
+        return ms && mt;
+      });
+
+      container.innerHTML = `
+        <div class="space-y-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-2xl font-extrabold text-slate-900">Staff &amp; Payroll</h2>
+              <p class="text-sm text-slate-500">₱300/day rate, attendance check-in times, Bonus &amp; Vale history, and staff logins.</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="openStaffModal()" class="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-1.5">
+                <i data-lucide="user-plus" class="w-4 h-4"></i> Add Staff
+              </button>
+              <button onclick="openBonusValeModal()" class="px-3.5 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 rounded-xl text-sm font-bold flex items-center gap-1.5">
+                <i data-lucide="plus-circle" class="w-4 h-4 text-emerald-600"></i> Bonus / Vale
+              </button>
+              <button onclick="switchTab('backup')" class="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-sm font-bold flex items-center gap-1.5">
+                <i data-lucide="shield-check" class="w-4 h-4 text-amber-300"></i> Admin Login
+              </button>
+            </div>
+          </div>
+
+          <!-- DAILY ATTENDANCE & CHECK-IN TIME OVERRIDE -->
+          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 class="font-bold text-slate-800 flex items-center gap-2">
+                  <i data-lucide="calendar-check" class="w-5 h-5 text-emerald-600"></i> Daily Attendance &amp; Check-In Time (Admin Override)
+                </h3>
+                <p class="text-xs text-slate-500">Time In on/before cutoff = <strong>Present</strong>; after cutoff = <strong>Half Day</strong>; no Time In = <strong>Absent</strong>.</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <div class="flex items-center gap-1.5 bg-emerald-50 border border-emerald-200 rounded-xl px-2.5 py-1.5">
+                  <label for="present-cutoff-input" class="text-[11px] font-bold text-emerald-900 whitespace-nowrap">Present Cutoff:</label>
+                  <input id="present-cutoff-input" type="time" value="${escapeHtml(db.settings?.presentCutoffTime || '08:30')}"
+                    onchange="updatePresentCutoff(this.value)"
+                    class="px-1.5 py-0.5 rounded-lg border border-emerald-200 bg-white text-xs font-bold text-emerald-900" />
+                </div>
+                <input type="date" value="${attendanceDate}" onchange="attendanceDate=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              ${db.staff.map(s => {
+                const entry = getAttendanceEntry(attendanceDate, s.id);
+                const st = entry.status || 'Absent';
+                const isAbsent = st === 'Absent';
+                const timeDisplay = !isAbsent && entry.timeIn ? formatTime12Hr(entry.timeIn) : '--:--';
+                return `
+                  <div class="bg-slate-50 rounded-xl p-3 border border-slate-200 space-y-2.5">
+                    <div class="flex justify-between items-center gap-1">
+                      <span class="font-bold text-sm truncate">${escapeHtml(s.name)}</span>
+                      <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${isAbsent ? 'bg-slate-200 text-slate-500' : 'bg-emerald-100 text-emerald-800'}">
+                        In: ${timeDisplay}
+                      </span>
+                    </div>
+                    <div class="grid grid-cols-3 gap-1">
+                      <button onclick="adminSetAttendance('${s.id}', 'Present')" class="py-1.5 rounded-lg text-[10px] font-bold ${st === 'Present' ? 'bg-emerald-600 text-white' : 'bg-white border border-slate-200 text-slate-600'}">P</button>
+                      <button onclick="adminSetAttendance('${s.id}', 'Half Day')" class="py-1.5 rounded-lg text-[10px] font-bold ${st === 'Half Day' ? 'bg-amber-500 text-white' : 'bg-white border border-slate-200 text-slate-600'}">HD</button>
+                      <button onclick="adminSetAttendance('${s.id}', 'Absent')" class="py-1.5 rounded-lg text-[10px] font-bold ${st === 'Absent' ? 'bg-red-600 text-white' : 'bg-white border border-slate-200 text-slate-600'}">A</button>
+                    </div>
+                    <div class="flex items-center justify-between gap-1.5 pt-0.5">
+                      <label class="text-[10px] font-bold uppercase text-slate-400">Time In</label>
+                      <input type="time" value="${escapeHtml(entry.timeIn || '')}"
+                        onchange="adminSetAttendanceTime('${s.id}', this.value)"
+                        class="px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700" />
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </section>
+
+          <!-- ATTENDANCE TIME LOG / CHECK-IN HISTORY -->
+          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-teal-100 text-teal-700 flex items-center justify-center">
+                  <i data-lucide="clock" class="w-5 h-5"></i>
+                </div>
+                <div>
+                  <h3 class="font-bold text-slate-800">Attendance Time Log / Check-In History</h3>
+                  <p class="text-xs text-slate-500">See exact arrival times (e.g., 7:15 AM) across dates and staff.</p>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <select onchange="timeLogStaffFilter=this.value; renderActiveTab();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold">
+                  <option value="ALL" ${timeLogStaffFilter === 'ALL' ? 'selected' : ''}>All Staff</option>
+                  ${db.staff.map(s => `<option value="${s.id}" ${timeLogStaffFilter === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+                </select>
+                <input type="date" value="${timeLogStart}" onchange="timeLogStart=this.value; renderActiveTab();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 font-semibold" />
+                <span class="text-slate-400">to</span>
+                <input type="date" value="${timeLogEnd}" onchange="timeLogEnd=this.value; renderActiveTab();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 font-semibold" />
+              </div>
+            </div>
+            <div class="overflow-x-auto max-h-72 overflow-y-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0 border-b border-slate-100">
+                  <tr>
+                    <th class="text-left px-4 py-2.5">Date</th>
+                    <th class="text-left px-4 py-2.5">Staff Name</th>
+                    <th class="text-left px-4 py-2.5">Status</th>
+                    <th class="text-left px-4 py-2.5">Check-In Time</th>
+                    <th class="text-right px-4 py-2.5">Pay Credit</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${timeLogRows.length === 0 ? '<tr><td colspan="5" class="px-4 py-6 text-center text-slate-400 text-xs">No attendance time logs in selected range.</td></tr>' : timeLogRows.map(r => `
+                    <tr>
+                      <td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(r.date)}</td>
+                      <td class="px-4 py-2.5 font-bold">${escapeHtml(r.staffName)}</td>
+                      <td class="px-4 py-2.5">
+                        <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${r.status === 'Present' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Half Day' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700'}">
+                          ${escapeHtml(r.status)}
+                        </span>
+                      </td>
+                      <td class="px-4 py-2.5 font-mono text-xs font-bold text-slate-700">
+                        ${r.timeIn ? formatTime12Hr(r.timeIn) : '<span class="text-slate-400">--:--</span>'}
+                      </td>
+                      <td class="px-4 py-2.5 text-right font-semibold text-emerald-800">${formatPHP(r.payCredit)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- PAYROLL SUMMARY -->
+          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <h3 class="font-bold text-slate-800">Payroll Summary</h3>
+              <div class="flex items-center gap-2 text-xs">
+                <input type="date" value="${payrollStart}" onchange="payrollStart=this.value; renderActiveTab();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 font-semibold" />
+                <span class="text-slate-400">to</span>
+                <input type="date" value="${payrollEnd}" onchange="payrollEnd=this.value; renderActiveTab();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 font-semibold" />
+              </div>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100">
+                  <tr>
+                    <th class="text-left px-4 py-3">Staff</th>
+                    <th class="text-center px-3 py-3">P / HD / A</th>
+                    <th class="text-right px-3 py-3">Gross Pay</th>
+                    <th class="text-right px-3 py-3">Bonus (+)</th>
+                    <th class="text-right px-3 py-3">Vale (-)</th>
+                    <th class="text-right px-4 py-3 bg-emerald-50 text-emerald-900">Net Pay</th>
+                    <th class="text-right px-4 py-3">Actions</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${payrollRows.map(p => `
+                    <tr>
+                      <td class="px-4 py-3 font-bold">${escapeHtml(p.staff.name)}</td>
+                      <td class="px-3 py-3 text-center text-xs font-semibold">
+                        <span class="text-emerald-700">${p.presentDays}P</span> /
+                        <span class="text-amber-600">${p.halfDays}H</span> /
+                        <span class="text-red-600">${p.absentDays}A</span>
+                      </td>
+                      <td class="px-3 py-3 text-right">${formatPHP(p.grossPay)}</td>
+                      <td class="px-3 py-3 text-right text-blue-600 font-medium">+${formatPHP(p.totalBonus)}</td>
+                      <td class="px-3 py-3 text-right text-red-600 font-medium">-${formatPHP(p.totalVale)}</td>
+                      <td class="px-4 py-3 text-right font-black text-emerald-800 bg-emerald-50/60">${formatPHP(p.netPay)}</td>
+                      <td class="px-4 py-3 text-right whitespace-nowrap">
+                        <button onclick="openPayslipModal('${p.staff.id}')" class="px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-bold mr-1">Payslip</button>
+                        <button onclick="openStaffModal('${p.staff.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                        <button onclick="deleteStaff('${p.staff.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- BONUS & VALE LOG / HISTORY -->
+          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                  <i data-lucide="receipt" class="w-5 h-5"></i>
+                </div>
+                <div>
+                  <h3 class="font-bold text-slate-800">Bonus &amp; Vale Log / History</h3>
+                  <p class="text-xs text-slate-500">All Bonus (+) and Vale (-) records. Synced directly to Payroll &amp; Staff Portal.</p>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <select onchange="bvFilterStaff=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold">
+                  <option value="ALL" ${bvFilterStaff === 'ALL' ? 'selected' : ''}>All Staff</option>
+                  ${db.staff.map(s => `<option value="${s.id}" ${bvFilterStaff === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+                </select>
+                <select onchange="bvFilterType=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold">
+                  <option value="ALL" ${bvFilterType === 'ALL' ? 'selected' : ''}>All Types</option>
+                  <option value="Bonus" ${bvFilterType === 'Bonus' ? 'selected' : ''}>Bonus (+)</option>
+                  <option value="Vale" ${bvFilterType === 'Vale' ? 'selected' : ''}>Vale (-)</option>
+                </select>
+              </div>
+            </div>
+            <div class="overflow-x-auto max-h-80 overflow-y-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0 border-b border-slate-100">
+                  <tr>
+                    <th class="text-left px-4 py-3">Date</th>
+                    <th class="text-left px-4 py-3">Staff Name</th>
+                    <th class="text-left px-4 py-3">Type</th>
+                    <th class="text-right px-4 py-3">Amount</th>
+                    <th class="text-left px-4 py-3">Note / Reason</th>
+                    <th class="text-right px-4 py-3">Actions</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${filteredBV.length === 0 ? '<tr><td colspan="6" class="px-4 py-6 text-center text-slate-400 text-xs">No records match filter.</td></tr>' : filteredBV.map(h => `
+                    <tr>
+                      <td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(h.date)}</td>
+                      <td class="px-4 py-2.5 font-bold">${escapeHtml(h.staffName || 'Unknown')}</td>
+                      <td class="px-4 py-2.5">
+                        <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${h.type === 'Bonus' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}">
+                          ${h.type === 'Bonus' ? 'BONUS (+)' : 'VALE (-)'}
+                        </span>
+                      </td>
+                      <td class="px-4 py-2.5 text-right font-bold ${h.type === 'Bonus' ? 'text-emerald-700' : 'text-red-600'}">
+                        ${h.type === 'Bonus' ? '+' : '-'}${formatPHP(h.amount)}
+                      </td>
+                      <td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(h.note || '-')}</td>
+                      <td class="px-4 py-2.5 text-right whitespace-nowrap">
+                        <button onclick="openBonusValeModal('${h.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                        <button onclick="deleteBonusVale('${h.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- STAFF LOGIN ACCOUNTS CARD -->
+          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center">
+                  <i data-lucide="key-round" class="w-5 h-5"></i>
+                </div>
+                <div>
+                  <h3 class="font-bold text-slate-800">Staff Login Accounts</h3>
+                  <p class="text-xs text-slate-500">Manage every staff member's username and password.</p>
+                </div>
+              </div>
+              <button onclick="switchTab('backup')" class="px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 text-xs font-bold hover:bg-amber-100">
+                Admin Login Settings →
+              </button>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100">
+                  <tr>
+                    <th class="text-left px-4 py-3">Staff Name</th>
+                    <th class="text-left px-4 py-3">Username</th>
+                    <th class="text-left px-4 py-3">Password</th>
+                    <th class="text-right px-4 py-3">Action</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${db.staff.map(s => {
+                    const uObj = db.users.find(u => u.staffId === s.id);
+                    const uname = uObj ? uObj.username : s.username;
+                    const upass = uObj ? uObj.password : '';
+                    return `
+                      <tr>
+                        <td class="px-4 py-3 font-bold">${escapeHtml(s.name)}</td>
+                        <td class="px-4 py-3"><code class="px-2 py-0.5 rounded bg-slate-100 text-xs font-semibold">${escapeHtml(uname)}</code></td>
+                        <td class="px-4 py-3">
+                          <div class="inline-flex items-center gap-2">
+                            <span id="pwd-${s.id}" data-secret="${escapeHtml(upass)}" data-visible="false" class="font-mono text-xs text-slate-600">••••••••</span>
+                            <button type="button" onclick="toggleMaskedText('pwd-${s.id}', this)" class="text-slate-400 hover:text-blue-600">
+                              <i data-lucide="eye" class="w-4 h-4"></i>
+                            </button>
+                          </div>
+                        </td>
+                        <td class="px-4 py-3 text-right">
+                          <button onclick="openEditLoginModal('${s.id}')" class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1">
+                            <i data-lucide="key-round" class="w-3.5 h-3.5"></i> Edit Login
+                          </button>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    function adminSetAttendance(staffId, status) {
+      const prev = getAttendanceEntry(attendanceDate, staffId);
+      let nextTimeIn = prev.timeIn;
+      if (status === 'Absent') {
+        nextTimeIn = '';
+      } else if (!nextTimeIn) {
+        nextTimeIn = attendanceDate === todayStr() ? currentTime24Str() : '08:00';
+      }
+      setAttendanceEntry(attendanceDate, staffId, {
+        status,
+        timeIn: nextTimeIn,
+        timestamp: new Date().toISOString(),
+        updatedBy: currentUser.name
+      });
+      const stf = db.staff.find(s => s.id === staffId);
+      const tLabel = nextTimeIn ? ` at ${formatTime12Hr(nextTimeIn)}` : '';
+      addLog('Attendance', 'OVERRIDE', `Set ${stf?.name} to ${status}${tLabel} on ${attendanceDate}`);
+      saveDB();
+      renderActiveTab();
+    }
+
+    function adminSetAttendanceTime(staffId, newTime24) {
+      const effectiveStatus = getStatusFromTimeIn(newTime24);
+      setAttendanceEntry(attendanceDate, staffId, {
+        status: effectiveStatus,
+        timeIn: newTime24 || '',
+        timestamp: new Date().toISOString(),
+        updatedBy: currentUser.name
+      });
+      const stf = db.staff.find(s => s.id === staffId);
+      if (newTime24) {
+        addLog('Attendance', 'TIME_UPDATE', `Updated ${stf?.name} check-in time to ${formatTime12Hr(newTime24)} → auto-set ${effectiveStatus} on ${attendanceDate}`);
+        showToast(`Time In: ${formatTime12Hr(newTime24)} → ${effectiveStatus}`, effectiveStatus === 'Present' ? 'success' : 'warning');
+      } else {
+        addLog('Attendance', 'TIME_CLEAR', `Cleared ${stf?.name} check-in time → auto-set Absent on ${attendanceDate}`);
+        showToast(`${stf?.name} set to Absent (no Time In)`, 'info');
+      }
+      saveDB();
+      renderActiveTab();
+    }
+
+    function openStaffModal(editId = null) {
+      const existing = editId ? db.staff.find(s => s.id === editId) : null;
+      const userObj = existing ? db.users.find(u => u.staffId === existing.id) : null;
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <h3 class="text-lg font-extrabold">${existing ? 'Edit Staff' : 'Add Staff'}</h3>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <form id="stf-form" class="space-y-4">
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="text-xs font-bold text-slate-600">Name</label>
+                <input id="s-name" type="text" required value="${existing ? escapeHtml(existing.name) : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Daily Rate (₱)</label>
+                <input id="s-rate" type="number" min="0" required value="${existing ? existing.rate : 300}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" />
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200">
+              <div>
+                <label class="text-xs font-bold text-slate-600">Username</label>
+                <input id="s-user" type="text" required value="${existing ? escapeHtml(existing.username) : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm" />
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Password</label>
+                <div class="relative mt-1">
+                  <input id="s-pass" type="password" required value="${userObj ? escapeHtml(userObj.password) : '1234'}" class="w-full pl-3 pr-9 py-2 rounded-xl border border-slate-200 bg-white text-sm" />
+                  <button type="button" onclick="togglePasswordInput('s-pass', this)" class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400">
+                    <i data-lucide="eye" class="w-4 h-4"></i>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <p id="s-err" class="text-xs text-red-600 font-semibold hidden"></p>
+            <div class="flex justify-end gap-2">
+              <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save Staff</button>
+            </div>
+          </form>
+        </div>
+      `, 'max-w-md');
+
+      document.getElementById('stf-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const name = document.getElementById('s-name').value.trim();
+        const rate = Number(document.getElementById('s-rate').value || 300);
+        const username = document.getElementById('s-user').value.trim().toLowerCase();
+        const password = document.getElementById('s-pass').value;
+        const err = document.getElementById('s-err');
+
+        const dup = db.users.find(u => u.username.toLowerCase() === username && (!userObj || u.id !== userObj.id));
+        if (dup) {
+          err.textContent = `Username "${username}" is already taken.`;
+          err.classList.remove('hidden');
+          return;
+        }
+        if (existing) {
+          existing.name = name;
+          existing.rate = rate;
+          existing.username = username;
+          if (userObj) {
+            userObj.username = username;
+            userObj.password = password;
+            userObj.name = name;
+          }
+          addLog('Staff', 'EDIT', `Updated staff ${name} (@${username})`);
+        } else {
+          const id = uid('STF');
+          db.staff.push({ id, name, rate, active: true, username });
+          db.users.push({ id: uid('USR'), username, password, role: 'staff', name, staffId: id });
+          addLog('Staff', 'ADD', `Added staff ${name} (@${username})`);
+        }
+        saveDB();
+        closeModal();
+        showToast('Staff saved!', 'success');
+        renderActiveTab();
+      });
+    }
+
+    function openEditLoginModal(staffId) {
+      const stf = db.staff.find(s => s.id === staffId);
+      const userObj = db.users.find(u => u.staffId === staffId);
+      if (!stf || !userObj) return;
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <h3 class="text-lg font-extrabold">Edit Login: ${escapeHtml(stf.name)}</h3>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <form id="el-form" class="space-y-4">
+            <div>
+              <label class="text-xs font-bold text-slate-600">Username</label>
+              <input id="el-user" type="text" required value="${escapeHtml(userObj.username)}" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+              <p id="el-err" class="text-xs text-red-600 font-semibold mt-1 hidden"></p>
+            </div>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Password</label>
+              <div class="relative mt-1">
+                <input id="el-pass" type="password" required value="${escapeHtml(userObj.password)}" class="w-full pl-3 py-2.5 pr-10 rounded-xl border border-slate-200 text-sm font-semibold" />
+                <button type="button" onclick="togglePasswordInput('el-pass', this)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400">
+                  <i data-lucide="eye" class="w-4 h-4"></i>
+                </button>
+              </div>
+            </div>
+            <div class="flex justify-end gap-2">
+              <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold">Save Login</button>
+            </div>
+          </form>
+        </div>
+      `, 'max-w-md');
+
+      document.getElementById('el-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const newU = document.getElementById('el-user').value.trim().toLowerCase();
+        const newP = document.getElementById('el-pass').value;
+        const err = document.getElementById('el-err');
+        const dup = db.users.find(u => u.id !== userObj.id && u.username.toLowerCase() === newU);
+        if (dup) {
+          err.textContent = `Username "${newU}" is already taken.`;
+          err.classList.remove('hidden');
+          return;
+        }
+        const oldU = userObj.username;
+        const changedP = userObj.password !== newP;
+        userObj.username = newU;
+        userObj.password = newP;
+        stf.username = newU;
+        addLog('Security', 'CREDENTIALS_UPDATE', `Updated login for ${stf.name} (${oldU} -> ${newU}${changedP ? ', password changed' : ''})`);
+        saveDB();
+        closeModal();
+        showToast(`Login updated for ${stf.name}!`, 'success');
+        renderActiveTab();
+      });
+    }
+
+    function deleteStaff(id) {
+      const target = db.staff.find(s => s.id === id);
+      if (!target) return;
+      db.staff = db.staff.filter(s => s.id !== id);
+      db.users = db.users.filter(u => u.staffId !== id);
+      addLog('Staff', 'DELETE', `Removed staff ${target.name}`);
+      saveDB();
+      showToast('Staff removed.', 'info');
+      renderActiveTab();
+    }
+
+    function openBonusValeModal(editId = null) {
+      const existing = editId ? db.bonusValeHistory.find(h => h.id === editId) : null;
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <h3 class="text-lg font-extrabold">${existing ? 'Edit Bonus / Vale' : 'Add Bonus / Vale'}</h3>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <form id="bv-form" class="space-y-4">
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="text-xs font-bold text-slate-600">Date</label>
+                <input id="bv-date" type="date" required value="${existing ? existing.date : todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Staff</label>
+                <select id="bv-staff" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                  ${db.staff.map(s => `<option value="${s.id}" ${existing?.staffId === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="text-xs font-bold text-slate-600">Type</label>
+                <select id="bv-type" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                  <option value="Bonus" ${existing?.type === 'Bonus' ? 'selected' : ''}>Bonus (+)</option>
+                  <option value="Vale" ${existing?.type === 'Vale' ? 'selected' : ''}>Vale (-)</option>
+                </select>
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Amount (₱)</label>
+                <input id="bv-amt" type="number" min="1" step="0.01" required value="${existing ? existing.amount : 100}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" />
+              </div>
+            </div>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Note / Reason</label>
+              <input id="bv-note" type="text" value="${existing ? escapeHtml(existing.note || '') : ''}" placeholder="e.g. Overtime bonus or cash advance" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+            </div>
+            <div class="flex justify-end gap-2">
+              <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save Entry</button>
+            </div>
+          </form>
+        </div>
+      `, 'max-w-md');
+
+      document.getElementById('bv-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const staffId = document.getElementById('bv-staff').value;
+        const stf = db.staff.find(s => s.id === staffId);
+        const rec = {
+          id: existing ? existing.id : uid('BVH'),
+          date: document.getElementById('bv-date').value,
+          staffId,
+          staffName: stf ? stf.name : 'Unknown',
+          type: document.getElementById('bv-type').value,
+          amount: Number(document.getElementById('bv-amt').value || 0),
+          note: document.getElementById('bv-note').value.trim(),
+          timestamp: new Date().toISOString()
+        };
+        if (existing) {
+          const i = db.bonusValeHistory.findIndex(h => h.id === existing.id);
+          db.bonusValeHistory[i] = rec;
+          addLog('Payroll', `EDIT_${rec.type.toUpperCase()}`, `Updated ${rec.staffName} ${rec.type} to ${formatPHP(rec.amount)}`);
+        } else {
+          db.bonusValeHistory.unshift(rec);
+          addLog('Payroll', rec.type.toUpperCase(), `${rec.staffName}: ${rec.type} ${formatPHP(rec.amount)}`);
+        }
+        saveDB();
+        closeModal();
+        showToast(`${rec.type} saved!`, 'success');
+        renderActiveTab();
+      });
+    }
+
+    function deleteBonusVale(id) {
+      const target = db.bonusValeHistory.find(h => h.id === id);
+      if (!target) return;
+      db.bonusValeHistory = db.bonusValeHistory.filter(h => h.id !== id);
+      addLog('Payroll', `DELETE_${target.type.toUpperCase()}`, `Deleted ${target.staffName} ${target.type} ${formatPHP(target.amount)}`);
+      saveDB();
+      showToast('Entry deleted.', 'info');
+      renderActiveTab();
+    }
+
+    function openPayslipModal(staffId) {
+      const stf = db.staff.find(s => s.id === staffId);
+      if (!stf) return;
+      const p = calcStaffPayroll(stf, payrollStart, payrollEnd);
+      openModal(`
+        <div id="printable-payslip" class="p-6 sm:p-8 space-y-5">
+          <div class="text-center border-b border-slate-200 pb-4">
+            <h2 class="text-xl font-black text-emerald-900">J&amp;R Vegetables &amp; Spices Store</h2>
+            <p class="text-xs text-slate-500">PAYSLIP • ${payrollStart} to ${payrollEnd}</p>
+          </div>
+          <div class="flex justify-between text-sm">
+            <div><span class="text-slate-500">Employee:</span> <strong>${escapeHtml(stf.name)}</strong></div>
+            <div><span class="text-slate-500">Rate:</span> <strong>${formatPHP(p.rate)}/day</strong></div>
+          </div>
+          <div class="bg-slate-50 rounded-xl p-4 space-y-2 text-sm border border-slate-200">
+            <div class="flex justify-between"><span>Present (${p.presentDays} days)</span><span>${formatPHP(p.presentDays * p.rate)}</span></div>
+            <div class="flex justify-between"><span>Half Day (${p.halfDays} days)</span><span>${formatPHP(p.halfDays * p.rate * 0.5)}</span></div>
+            <div class="flex justify-between text-blue-700 font-medium"><span>Total Bonus (+)</span><span>+${formatPHP(p.totalBonus)}</span></div>
+            <div class="flex justify-between text-red-600 font-medium"><span>Less Vale (-)</span><span>-${formatPHP(p.totalVale)}</span></div>
+          </div>
+          <div class="space-y-1.5">
+            <p class="text-[11px] font-bold uppercase text-slate-400">Attendance &amp; Check-In Log</p>
+            <div class="max-h-32 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 text-xs">
+              ${p.attendanceLogs.length === 0 ? '<div class="px-3 py-2 text-slate-400">No attendance records in range.</div>' : p.attendanceLogs.map(a => `
+                <div class="px-3 py-1.5 flex items-center justify-between">
+                  <span class="font-medium">${escapeHtml(a.date)}</span>
+                  <span class="font-bold ${a.status === 'Present' ? 'text-emerald-700' : a.status === 'Half Day' ? 'text-amber-600' : 'text-red-600'}">${escapeHtml(a.status)}</span>
+                  <span class="text-slate-500 font-mono">${a.timeIn ? formatTime12Hr(a.timeIn) : '--:--'}</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+          <div class="bg-emerald-700 text-white rounded-2xl p-5 text-center">
+            <p class="text-xs uppercase tracking-widest text-emerald-200 font-bold">Total Net Pay</p>
+            <p class="text-4xl font-black mt-1">${formatPHP(p.netPay)}</p>
+          </div>
+          <div class="flex justify-end gap-2 no-print">
+            <button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Close</button>
+            <button onclick="window.print()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold flex items-center gap-1.5">
+              <i data-lucide="printer" class="w-4 h-4"></i> Print
+            </button>
+          </div>
+        </div>
+      `, 'max-w-lg');
+    }
+
+    /*************************************************************************
+     * TAB 5: AUDIT LOGS
+     *************************************************************************/
+    function renderLogsTab(container) {
+      const modules = ['ALL', ...new Set(db.logs.map(l => l.module))];
+      const filtered = db.logs.filter(l => {
+        const mm = logModuleFilter === 'ALL' || l.module === logModuleFilter;
+        const q = logSearch.toLowerCase();
+        const mq = !q || l.details.toLowerCase().includes(q) || l.user.toLowerCase().includes(q) || l.action.toLowerCase().includes(q);
+        return mm && mq;
+      });
+      container.innerHTML = `
+        <div class="space-y-5">
+          <div>
+            <h2 class="text-2xl font-extrabold text-slate-900">Audit Logs</h2>
+            <p class="text-sm text-slate-500">Complete chronological history of store actions (passwords are never logged).</p>
+          </div>
+          <div class="flex flex-wrap gap-3">
+            <input type="text" placeholder="Search logs..." value="${escapeHtml(logSearch)}" oninput="logSearch=this.value; renderActiveTab();" class="flex-1 min-w-[200px] px-4 py-2 rounded-xl border border-slate-200 bg-white text-sm" />
+            <select onchange="logModuleFilter=this.value; renderActiveTab();" class="px-4 py-2 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
+              ${modules.map(m => `<option value="${m}" ${logModuleFilter === m ? 'selected' : ''}>${m}</option>`).join('')}
+            </select>
+          </div>
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="overflow-x-auto max-h-[65vh] overflow-y-auto">
+              <table class="w-full text-xs sm:text-sm">
+                <thead class="bg-slate-50 text-[11px] uppercase text-slate-500 sticky top-0 border-b border-slate-100">
+                  <tr>
+                    <th class="text-left px-4 py-3">Timestamp</th>
+                    <th class="text-left px-4 py-3">User</th>
+                    <th class="text-left px-4 py-3">Module</th>
+                    <th class="text-left px-4 py-3">Action</th>
+                    <th class="text-left px-4 py-3">Details</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${filtered.map(l => `
+                    <tr>
+                      <td class="px-4 py-2.5 whitespace-nowrap text-slate-500">${new Date(l.timestamp).toLocaleString()}</td>
+                      <td class="px-4 py-2.5 font-medium">${escapeHtml(l.user)}</td>
+                      <td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-bold">${escapeHtml(l.module)}</span></td>
+                      <td class="px-4 py-2.5 font-bold text-emerald-700">${escapeHtml(l.action)}</td>
+                      <td class="px-4 py-2.5 text-slate-600">${escapeHtml(l.details)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /*************************************************************************
+     * TAB 6: BACKUP, JSON RESTORE, ADMIN ACCOUNT SECURITY & CLOUD SYNC
+     *************************************************************************/
+    function renderBackupTab(container) {
+      const adminUser = db.users.find(u => u.role === 'admin') || { username: 'admin', password: '' };
+      container.innerHTML = `
+        <div class="space-y-6">
+          <div>
+            <h2 class="text-2xl font-extrabold text-slate-900">Backup &amp; Cloud Sync</h2>
+            <p class="text-sm text-slate-500">Export/import JSON backups, update Admin login, and connect Google Apps Script Cloud Sync.</p>
+          </div>
+
+          <!-- ADMIN ACCOUNT SECURITY -->
+          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center">
+                <i data-lucide="shield-check" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h3 class="font-bold text-slate-800">Admin Account Security</h3>
+                <p class="text-xs text-slate-500">Change the Owner/Admin username and password.</p>
+              </div>
+            </div>
+            <form id="admin-sec-form" class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div>
+                <label class="text-xs font-bold text-slate-600">Admin Username</label>
+                <input id="adm-user" type="text" required value="${escapeHtml(adminUser.username)}" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Admin Password</label>
+                <div class="relative mt-1">
+                  <input id="adm-pass" type="password" required value="${escapeHtml(adminUser.password)}" class="w-full pl-3 pr-10 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+                  <button type="button" onclick="togglePasswordInput('adm-pass', this)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400">
+                    <i data-lucide="eye" class="w-4 h-4"></i>
+                  </button>
+                </div>
+              </div>
+              <button type="submit" class="py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-sm font-bold shadow-sm">
+                Update Admin Login
+              </button>
+            </form>
+            <p id="adm-err" class="text-xs text-red-600 font-semibold"></p>
+          </section>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <!-- JSON BACKUP / RESTORE -->
+            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+              <h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="download" class="w-5 h-5 text-emerald-600"></i> JSON Backup &amp; Restore</h3>
+              <p class="text-xs text-slate-500">Download all store data as a JSON file, or restore an existing backup to continue previous entries.</p>
+              <div class="flex flex-col gap-3">
+                <button onclick="exportJSON()" class="w-full py-3 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2">
+                  <i data-lucide="download" class="w-4 h-4"></i> Export JSON Backup
+                </button>
+                <label class="w-full py-3 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-sm font-bold flex items-center justify-center gap-2 cursor-pointer border border-slate-300">
+                  <i data-lucide="upload" class="w-4 h-4"></i> Import JSON Backup
+                  <input type="file" accept=".json,application/json" class="hidden" onchange="importJSON(event)" />
+                </label>
+              </div>
+            </section>
+
+            <!-- CLOUD SYNC -->
+            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="cloud-upload" class="w-5 h-5 text-blue-600"></i> Cloud Sync (Google Apps Script)</h3>
+                <span class="cloud-sync-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600">
+                  <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span> ${db.settings?.lastSync ? 'Synced' : 'Idle'}
+                </span>
+              </div>
+              <p class="text-xs text-slate-500">Paste your Google Apps Script Web App URL to Push or Pull store data across devices.</p>
+              <input id="cloud-url" type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHtml(db.settings?.cloudSyncUrl || '')}"
+                oninput="db.settings.cloudSyncUrl = this.value.trim(); saveDB(true);"
+                class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-medium" />
+              <label class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 cursor-pointer">
+                <div>
+                  <span class="text-xs font-bold text-slate-800 block">Auto Cloud Sync</span>
+                  <span class="text-[11px] text-slate-500">Automatically push changes in the background after saving.</span>
+                </div>
+                <input id="cloud-autosync" type="checkbox" ${db.settings?.autoSync !== false ? 'checked' : ''}
+                  onchange="db.settings.autoSync=this.checked; saveDB(true); showToast('Auto Cloud Sync ' + (this.checked ? 'enabled' : 'disabled'), 'info');"
+                  class="w-4 h-4 accent-emerald-700 rounded cursor-pointer" />
+              </label>
+              <div class="grid grid-cols-2 gap-3">
+                <button onclick="cloudSyncAction('push')" class="py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold">Push to Cloud</button>
+                <button onclick="cloudSyncAction('pull')" class="py-2.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 rounded-xl text-xs font-bold">Pull from Cloud</button>
+              </div>
+              <p class="text-[11px] text-slate-400">Last sync: <span class="cloud-last-sync-text">${db.settings?.lastSync ? new Date(db.settings.lastSync).toLocaleString() : 'Never'}</span></p>
+            </section>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('admin-sec-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const newU = document.getElementById('adm-user').value.trim().toLowerCase();
+        const newP = document.getElementById('adm-pass').value;
+        const err = document.getElementById('adm-err');
+        const adm = db.users.find(u => u.role === 'admin');
+        const dup = db.users.find(u => u.id !== adm.id && u.username.toLowerCase() === newU);
+        if (dup) {
+          err.textContent = `Username "${newU}" is already used by ${dup.name}.`;
+          return;
+        }
+        err.textContent = '';
+        const oldU = adm.username;
+        const changedP = adm.password !== newP;
+        adm.username = newU;
+        adm.password = newP;
+        if (currentUser.id === adm.id) {
+          currentUser.username = newU;
+          currentUser.password = newP;
+        }
+        addLog('Security', 'ADMIN_CREDENTIALS_UPDATE', `Updated Admin login (${oldU} -> ${newU}${changedP ? ', password changed' : ''})`);
+        saveDB();
+        showToast('Admin login updated!', 'success');
+      });
+    }
+
+    function exportJSON() {
+      const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `JR_Store_Backup_${todayStr()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      addLog('Backup', 'EXPORT', 'Exported JSON backup file.');
+      showToast('Backup JSON downloaded!', 'success');
+    }
+
+    function importJSON(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        try {
+          const parsed = JSON.parse(e.target.result);
+          if (!parsed || (!Array.isArray(parsed.staff) && !Array.isArray(parsed.users))) {
+            showToast('Invalid J&R backup file.', 'error');
+            return;
+          }
+          db = normalizeSchema(parsed);
+          addLog('Backup', 'IMPORT', `Restored backup from ${file.name}`);
+          saveDB();
+          showToast('Backup restored successfully!', 'success');
+          renderActiveTab();
+        } catch (err) {
+          showToast('Failed to parse JSON backup file.', 'error');
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    async function cloudSyncAction(action) {
+      const urlInput = document.getElementById('cloud-url');
+      const url = urlInput ? urlInput.value.trim() : (db.settings?.cloudSyncUrl || '').trim();
+      if (!url) {
+        showToast('Please enter a Google Apps Script Web App URL.', 'warning');
+        return;
+      }
+      db.settings.cloudSyncUrl = url;
+      updateSyncStatusUI('syncing');
+      try {
+        if (action === 'push') {
+          await fetch(url, {
+            method: 'POST',
+            mode: 'no-cors',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(db)
+          });
+          db.settings.lastSync = new Date().toISOString();
+          addLog('Cloud Sync', 'PUSH', 'Pushed store data to Cloud Sync URL.');
+          showToast('Data pushed to Cloud Sync URL!', 'success');
+        } else {
+          const res = await fetch(url);
+          const data = await res.json();
+          if (data && Array.isArray(data.staff) && Array.isArray(data.users)) {
+            const prevAuto = db.settings.autoSync;
+            db = normalizeSchema(data);
+            db.settings.cloudSyncUrl = url;
+            db.settings.autoSync = prevAuto;
+            db.settings.lastSync = new Date().toISOString();
+            addLog('Cloud Sync', 'PULL', 'Pulled store data from Cloud Sync URL.');
+            showToast('Synced latest data from Cloud!', 'success');
+          } else {
+            updateSyncStatusUI('offline');
+            showToast('Invalid JSON response from Cloud URL.', 'error');
+            return;
+          }
+        }
+        saveDB(true);
+        updateSyncStatusUI('synced');
+        if (currentUser?.role === 'staff') renderStaffDashboard();
+        else renderActiveTab();
+      } catch (err) {
+        updateSyncStatusUI('offline');
+        showToast('Cloud sync failed. Check URL or CORS.', 'error');
+      }
+    }
+
+    // Boot Application
+    loadDB();
+    renderLogin();
+  </script>
+</body>
+</html>
