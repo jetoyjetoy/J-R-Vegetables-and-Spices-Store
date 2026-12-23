@@ -313,40 +313,38 @@
       });
     }
 
-    async function pushToCloudNow(reason = 'auto') {
+       async function backgroundPullCheck() {
       const url = (db?.settings?.cloudSyncUrl || '').trim();
-      if (!url) return false;
-      if (!navigator.onLine) {
-        pendingCloudDirty = true;
-        updateSyncStatusUI('offline');
-        return false;
-      }
-      if (isSyncingNow) {
-        pendingCloudDirty = true;
-        return false;
-      }
+      if (!url || !navigator.onLine || isSyncingNow || pendingCloudDirty) return;
+      if (Date.now() - lastLocalMutationAt < 30000) return;
 
-      isSyncingNow = true;
-      updateSyncStatusUI('syncing');
       try {
-        const payload = JSON.stringify({
-          action: 'save',
-          updatedAt: new Date().toISOString(),
-          reason,
-          data: db
-        });
+        const res = await fetch(`${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`, { cache: 'no-store' });
+        const raw = await res.json();
+        const remote = raw?.data && Array.isArray(raw.data.staff) ? raw.data : raw;
+        if (!remote || !Array.isArray(remote.staff) || !Array.isArray(remote.users)) return;
 
-        if (reason === 'unload' && navigator.sendBeacon) {
-          navigator.sendBeacon(url, new Blob([payload], { type: 'text/plain;charset=UTF-8' }));
-        } else {
-          await fetch(url, {
-            method: 'POST',
-            mode: 'no-cors',
-            keepalive: true,
-            headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-            body: payload
-          });
+        const localUpdated = Date.parse(db.settings?.lastSync || 0) || 0;
+        const remoteUpdated = Date.parse(raw?.updatedAt || remote?.settings?.lastSync || 0) || 0;
+        const remoteTopLog = remote.logs?.[0]?.id || '';
+        const localTopLog = db.logs?.[0]?.id || '';
+
+        if (remoteUpdated > localUpdated && remoteTopLog && remoteTopLog !== localTopLog) {
+          const prevUrl = db.settings.cloudSyncUrl;
+          const prevAuto = db.settings.autoSync;
+          db = normalizeSchema(remote);
+          db.settings.cloudSyncUrl = prevUrl;
+          db.settings.autoSync = prevAuto;
+          db.settings.lastSync = raw?.updatedAt || new Date().toISOString();
+          localStorage.setItem(STORE_KEY, JSON.stringify(db));
+          updateSyncStatusUI('synced');
+          if (document.getElementById('modal-backdrop')?.classList.contains('hidden')) {
+            if (currentUser?.role === 'staff') renderStaffDashboard();
+            else if (currentUser) renderActiveTab();
+          }
         }
+      } catch (_) {}
+    }
 
         pendingCloudDirty = false;
         db.settings.lastSync = new Date().toISOString();
