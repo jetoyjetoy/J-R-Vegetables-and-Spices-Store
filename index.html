@@ -1055,34 +1055,19 @@
               </div>
             </section>
 
-            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-3">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-2.5">
-                  <div class="w-9 h-9 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center">
-                    <i data-lucide="cloud" class="w-5 h-5"></i>
-                  </div>
-                  <div>
-                    <h2 class="font-bold text-slate-800 text-sm">Cloud Sync</h2>
-                    <p class="text-[11px] text-slate-500">Auto-syncs on every movement; manual push/pull also available.</p>
-                  </div>
+            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5">
+                <div class="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                  <i data-lucide="cloud-check" class="w-4 h-4"></i>
                 </div>
-                <span class="cloud-sync-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600">
-                  <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span> ${db.settings?.lastSync ? 'Synced' : 'Idle'}
-                </span>
+                <div>
+                  <p class="text-xs font-bold text-slate-800">Background Auto-Sync Active</p>
+                  <p class="text-[11px] text-slate-500">Manual Push/Pull is restricted to Admin.</p>
+                </div>
               </div>
-              ${db.settings?.cloudSyncUrl ? `
-                <div class="grid grid-cols-2 gap-3">
-                  <button onclick="cloudSyncAction('push')" class="py-2.5 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm">
-                    <i data-lucide="cloud-upload" class="w-4 h-4"></i> Push to Cloud
-                  </button>
-                  <button onclick="cloudSyncAction('pull')" class="py-2.5 px-3 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5">
-                    <i data-lucide="cloud-download" class="w-4 h-4"></i> Pull from Cloud
-                  </button>
-                </div>
-                <p class="text-[11px] text-slate-400 text-center">Last sync: <span class="cloud-last-sync-text">${db.settings?.lastSync ? new Date(db.settings.lastSync).toLocaleString() : 'Never'}</span></p>
-              ` : `
-                <p class="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">Cloud Sync URL is not configured yet. Ask the Admin to set it up in Backup &amp; Sync.</p>
-              `}
+              <span class="cloud-sync-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600">
+                <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span> ${db.settings?.lastSync ? 'Synced' : 'Idle'}
+              </span>
             </section>
           </main>
         </div>
@@ -2567,6 +2552,10 @@
     }
 
     async function cloudSyncAction(action) {
+      if (currentUser?.role !== 'admin') {
+        showToast('Admin only: Push/Pull cloud sync is restricted.', 'error');
+        return;
+      }
       const urlInput = document.getElementById('cloud-url');
       const url = urlInput ? urlInput.value.trim() : (db.settings?.cloudSyncUrl || '').trim();
       if (!url) {
