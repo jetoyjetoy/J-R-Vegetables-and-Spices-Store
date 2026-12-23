@@ -335,6 +335,45 @@
       return Array.from(map.values());
     }
 
+    function mergeArrayByIdSmart(localArr, remoteArr, deletedSet) {
+      const map = new Map();
+      const getTs = (x) => {
+        if (!x || typeof x !== 'object') return 0;
+        const cand = x.processedAt || x.updatedAt || x.timestamp || '';
+        const t = Date.parse(cand);
+        return Number.isNaN(t) ? 0 : t;
+      };
+
+      const upsert = (x) => {
+        if (!x || !x.id) return;
+        const key = String(x.id);
+        const prev = map.get(key);
+        if (!prev) {
+          map.set(key, x);
+          return;
+        }
+        const prevProcessed = prev.status && prev.status !== 'Pending';
+        const nextProcessed = x.status && x.status !== 'Pending';
+        if (nextProcessed && !prevProcessed) {
+          map.set(key, x);
+          return;
+        }
+        if (prevProcessed && !nextProcessed) {
+          return;
+        }
+        if (getTs(x) >= getTs(prev)) {
+          map.set(key, { ...prev, ...x });
+        } else {
+          map.set(key, { ...x, ...prev });
+        }
+      };
+
+      (Array.isArray(remoteArr) ? remoteArr : []).forEach(upsert);
+      (Array.isArray(localArr) ? localArr : []).forEach(upsert);
+      (deletedSet || new Set()).forEach(id => map.delete(String(id)));
+      return Array.from(map.values());
+    }
+
     function mergeClientWithRemote(localData, remoteData, preserveUrl, preserveAutoSync, lastSyncIso, remoteDeletedOverride) {
       const loc = normalizeSchema(localData);
       const rem = normalizeSchema(remoteData);
@@ -367,7 +406,7 @@
         stockMovements: mergeArrayById(loc.stockMovements, rem.stockMovements, delSets.stockMovements),
         cashAudits: mergeArrayById(loc.cashAudits, rem.cashAudits, delSets.cashAudits),
         bonusValeHistory: mergeArrayById(loc.bonusValeHistory, rem.bonusValeHistory, delSets.bonusValeHistory),
-        withdrawalRequests: mergeArrayById(loc.withdrawalRequests, rem.withdrawalRequests, delSets.withdrawalRequests),
+        withdrawalRequests: mergeArrayByIdSmart(loc.withdrawalRequests, rem.withdrawalRequests, delSets.withdrawalRequests),
         logs: mergeArrayById(loc.logs, rem.logs, delSets.logs).slice(0, 500),
         deletedIds: mergedDel,
         settings: {
@@ -1017,7 +1056,10 @@
       const cutoffFormatted = formatTime12Hr(cutoffTime);
       const p = calcStaffPayroll(staff, payrollStart, payrollEnd);
       const myHistory = (db.bonusValeHistory || []).filter(h => h.staffId === staff.id);
-      const myWithdrawals = (db.withdrawalRequests || []).filter(r => r.staffId === staff.id);
+      const myWithdrawals = (db.withdrawalRequests || [])
+        .filter(r => r.staffId === staff.id)
+        .slice()
+        .sort((a, b) => Date.parse(b.updatedAt || b.processedAt || b.timestamp || 0) - Date.parse(a.updatedAt || a.processedAt || a.timestamp || 0));
       const myTimeLogs = p.attendanceLogs.slice().reverse();
 
       document.getElementById('app').innerHTML = `
@@ -1279,6 +1321,7 @@
           showToast('Please enter a valid amount.', 'error');
           return;
         }
+        const nowIso = new Date().toISOString();
         const rec = {
           id: uid('WDR'),
           date: todayStr(),
@@ -1287,7 +1330,8 @@
           amount,
           note,
           status: 'Pending',
-          timestamp: new Date().toISOString()
+          timestamp: nowIso,
+          updatedAt: nowIso
         };
         if (!Array.isArray(db.withdrawalRequests)) db.withdrawalRequests = [];
         db.withdrawalRequests.unshift(rec);
@@ -1301,11 +1345,12 @@
     function approveWithdrawal(id) {
       const req = (db.withdrawalRequests || []).find(r => r.id === id);
       if (!req || req.status !== 'Pending') return;
+      const nowIso = new Date().toISOString();
       req.status = 'Approved';
       req.processedBy = currentUser?.name || 'Admin';
-      req.processedAt = new Date().toISOString();
+      req.processedAt = nowIso;
+      req.updatedAt = nowIso;
 
-      // Auto-record as Vale (-) in bonusValeHistory so payroll deducts it immediately
       db.bonusValeHistory.unshift({
         id: uid('BVH'),
         date: todayStr(),
@@ -1314,7 +1359,7 @@
         type: 'Vale',
         amount: Number(req.amount || 0),
         note: req.note ? `Cash Advance: ${req.note}` : 'Approved Cash Advance Request',
-        timestamp: new Date().toISOString()
+        timestamp: nowIso
       });
 
       addLog('Cash Advance', 'APPROVE', `Approved ${req.staffName}'s cash advance of ${formatPHP(req.amount)} (added to Vale)`, true);
@@ -1325,9 +1370,11 @@
     function rejectWithdrawal(id) {
       const req = (db.withdrawalRequests || []).find(r => r.id === id);
       if (!req || req.status !== 'Pending') return;
+      const nowIso = new Date().toISOString();
       req.status = 'Rejected';
       req.processedBy = currentUser?.name || 'Admin';
-      req.processedAt = new Date().toISOString();
+      req.processedAt = nowIso;
+      req.updatedAt = nowIso;
       addLog('Cash Advance', 'REJECT', `Rejected ${req.staffName}'s cash advance request of ${formatPHP(req.amount)}`, true);
       showToast(`Rejected request from ${req.staffName}.`, 'info');
       renderApp();
