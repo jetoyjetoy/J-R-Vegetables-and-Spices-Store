@@ -78,6 +78,13 @@
       return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
     }
 
+    function formatDayName(dateStr) {
+      if (!dateStr) return '';
+      const d = new Date(dateStr + 'T00:00:00');
+      if (Number.isNaN(d.getTime())) return '';
+      return d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
+    }
+
     function uid(prefix = 'ID') {
       return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     }
@@ -390,6 +397,20 @@
       return Array.from(map.values());
     }
 
+    function mergeOffDutyNotices(localArr, remoteArr, deletedSet) {
+      const base = mergeArrayById(localArr, remoteArr, deletedSet);
+      return base.map(n => {
+        const l = (Array.isArray(localArr) ? localArr : []).find(x => String(x.id) === String(n.id));
+        const r = (Array.isArray(remoteArr) ? remoteArr : []).find(x => String(x.id) === String(n.id));
+        const ackSet = new Set([
+          ...(Array.isArray(l?.acknowledgedBy) ? l.acknowledgedBy : []),
+          ...(Array.isArray(r?.acknowledgedBy) ? r.acknowledgedBy : []),
+          ...(Array.isArray(n?.acknowledgedBy) ? n.acknowledgedBy : [])
+        ]);
+        return { ...n, acknowledgedBy: Array.from(ackSet) };
+      });
+    }
+
     function mergeClientWithRemote(localData, remoteData, preserveUrl, preserveAutoSync, lastSyncIso, remoteDeletedOverride) {
       const loc = normalizeSchema(localData);
       const rem = normalizeSchema(remoteData);
@@ -426,7 +447,7 @@
         bonusValeHistory: mergeArrayById(loc.bonusValeHistory, rem.bonusValeHistory, delSets.bonusValeHistory),
         withdrawalRequests: mergeArrayByIdSmart(loc.withdrawalRequests, rem.withdrawalRequests, delSets.withdrawalRequests),
         absentRequests: mergeArrayByIdSmart(loc.absentRequests, rem.absentRequests, delSets.absentRequests),
-        offDutyNotices: mergeArrayById(loc.offDutyNotices, rem.offDutyNotices, delSets.offDutyNotices),
+        offDutyNotices: mergeOffDutyNotices(loc.offDutyNotices, rem.offDutyNotices, delSets.offDutyNotices),
         logs: mergeArrayById(loc.logs, rem.logs, delSets.logs).slice(0, 500),
         deletedIds: mergedDel,
         settings: {
@@ -1066,6 +1087,19 @@
       staffClockTimer = setInterval(updateClock, 1000);
     }
 
+    function acknowledgeOffDutyNotice(noticeId, staffId) {
+      const notice = (db.offDutyNotices || []).find(n => String(n.id) === String(noticeId));
+      if (!notice) return;
+      const ack = new Set(Array.isArray(notice.acknowledgedBy) ? notice.acknowledgedBy : []);
+      if (ack.has(staffId)) return;
+      ack.add(staffId);
+      notice.acknowledgedBy = Array.from(ack);
+      notice.updatedAt = new Date().toISOString();
+      addLog('Attendance', 'OFF_DUTY_ACK', `${currentUser?.name || staffId} acknowledged off-duty notice for ${notice.date}`, true);
+      showToast('Off-duty notice acknowledged!', 'success');
+      renderStaffDashboard();
+    }
+
     function renderStaffDashboard() {
       const staff = db.staff.find(s => s.id === currentUser.staffId);
       if (!staff) return logout();
@@ -1089,7 +1123,7 @@
       const myOffDutyNotices = (db.offDutyNotices || [])
         .filter(n => n.staffId === staff.id || n.staffId === 'ALL')
         .slice()
-        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+        .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
       const upcomingOffDuty = myOffDutyNotices.filter(n => (n.date || '') >= today);
       const myTimeLogs = p.attendanceLogs.slice().reverse();
 
@@ -1114,22 +1148,47 @@
 
           <main class="flex-1 max-w-3xl w-full mx-auto p-4 sm:p-6 space-y-5">
             ${upcomingOffDuty.length > 0 ? `
-              <section class="rounded-2xl bg-indigo-950 text-white p-4 sm:p-5 border border-indigo-700 shadow-md space-y-2">
-                <div class="flex items-center gap-2 text-indigo-200 text-xs font-black uppercase tracking-wider">
-                  <i data-lucide="bell-ring" class="w-4 h-4 text-amber-300"></i> Off-Duty / No Duty Notice from Admin
+              <section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-rose-950 via-indigo-950 to-slate-950 text-white p-5 sm:p-6 border-2 border-amber-400 shadow-2xl space-y-3.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400 text-amber-950 text-xs font-black uppercase tracking-wider shadow">
+                    <span class="w-2 h-2 rounded-full bg-rose-700 animate-ping"></span>
+                    OFF-DUTY / NO DUTY NOTICE
+                  </div>
+                  <span class="text-xs font-bold text-amber-200">${upcomingOffDuty.length} active notice(s)</span>
                 </div>
-                <div class="space-y-1.5">
-                  ${upcomingOffDuty.map(n => `
-                    <div class="bg-white/10 rounded-xl px-3.5 py-2.5 text-sm flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span class="font-extrabold text-amber-300">${escapeHtml(n.date)}</span>
-                        <span class="text-indigo-100 ml-2">${escapeHtml(n.reason || 'No duty scheduled for this day.')}</span>
+                <div class="space-y-2.5">
+                  ${upcomingOffDuty.map(n => {
+                    const isToday = n.date === today;
+                    const ackList = Array.isArray(n.acknowledgedBy) ? n.acknowledgedBy : [];
+                    const isAck = ackList.includes(staff.id);
+                    return `
+                      <div class="rounded-2xl p-4 ${isToday ? 'bg-rose-600/30 border-2 border-rose-400' : 'bg-white/10 border border-amber-300/40'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="space-y-1">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isToday ? 'bg-rose-500 text-white' : 'bg-amber-300 text-amber-950'}">
+                              ${isToday ? 'TODAY • NO DUTY' : 'UPCOMING • NO DUTY'}
+                            </span>
+                            <span class="text-base sm:text-lg font-black text-white">${escapeHtml(formatDayName(n.date))} <span class="text-xs font-mono text-amber-200">(${escapeHtml(n.date)})</span></span>
+                            <span class="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-black/30 text-indigo-100">
+                              ${n.staffId === 'ALL' ? 'All Staff' : 'Personal'}
+                            </span>
+                          </div>
+                          <p class="text-sm font-semibold text-amber-100">${escapeHtml(n.reason || 'No duty scheduled for this day.')}</p>
+                        </div>
+                        <div class="shrink-0">
+                          ${isAck ? `
+                            <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-xs font-extrabold">
+                              <i data-lucide="check-circle-2" class="w-4 h-4"></i> Seen / Noted
+                            </span>
+                          ` : `
+                            <button onclick="acknowledgeOffDutyNotice('${n.id}', '${staff.id}')" class="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-amber-950 text-xs font-black shadow-lg transition inline-flex items-center gap-1.5">
+                              <i data-lucide="check" class="w-4 h-4"></i> Mark as Seen
+                            </button>
+                          `}
+                        </div>
                       </div>
-                      <span class="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-indigo-800 text-indigo-100">
-                        ${n.staffId === 'ALL' ? 'All Staff' : 'Personal'}
-                      </span>
-                    </div>
-                  `).join('')}
+                    `;
+                  }).join('')}
                 </div>
               </section>
             ` : ''}
@@ -1543,7 +1602,7 @@
           <div class="flex items-center justify-between border-b border-slate-100 pb-3">
             <div>
               <h3 class="text-lg font-extrabold">Notify Off-Duty / No Duty Ahead of Time</h3>
-              <p class="text-xs text-slate-500">Staff will see this notice immediately in their portal.</p>
+              <p class="text-xs text-slate-500">Staff will see a highlighted Off-Duty alert banner in their portal.</p>
             </div>
             <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
           </div>
@@ -1587,6 +1646,7 @@
           staffId,
           staffName: staffId === 'ALL' ? 'All Staff' : (stf?.name || 'Staff'),
           reason,
+          acknowledgedBy: [],
           createdBy: currentUser?.name || 'Admin',
           timestamp: nowIso,
           updatedAt: nowIso
@@ -2339,6 +2399,7 @@
       const absList = db.absentRequests || [];
       const pendingAbs = absList.filter(r => r.status === 'Pending').length;
       const offList = db.offDutyNotices || [];
+      const activeStaffIds = db.staff.filter(s => s.active !== false).map(s => s.id);
 
       container.innerHTML = `
         <div class="space-y-6">
@@ -2362,6 +2423,63 @@
               </button>
             </div>
           </div>
+
+          <section class="bg-gradient-to-r from-indigo-950 via-indigo-900 to-slate-900 text-white rounded-2xl border-2 border-amber-400/70 shadow-lg overflow-hidden">
+            <div class="px-5 py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-amber-400 text-amber-950 flex items-center justify-center shadow">
+                  <i data-lucide="bell-ring" class="w-5 h-5"></i>
+                </div>
+                <div>
+                  <h3 class="font-extrabold text-base flex items-center gap-2">
+                    Off-Duty / No Duty Notices
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-amber-950">${offList.length}</span>
+                  </h3>
+                  <p class="text-xs text-indigo-200">Highlighted ahead-of-time alerts shown to staff with seen/acknowledged tracking.</p>
+                </div>
+              </div>
+              <button onclick="openOffDutyNoticeModal()" class="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-amber-950 text-xs font-black shadow">
+                + Send Off-Duty Notice
+              </button>
+            </div>
+            <div class="overflow-x-auto max-h-64 overflow-y-auto bg-white text-slate-800">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0 border-b border-slate-100">
+                  <tr>
+                    <th class="text-left px-4 py-2.5">Date</th>
+                    <th class="text-left px-4 py-2.5">Target</th>
+                    <th class="text-left px-4 py-2.5">Notice / Reason</th>
+                    <th class="text-left px-4 py-2.5">Seen By</th>
+                    <th class="text-right px-4 py-2.5">Action</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${offList.length === 0 ? '<tr><td colspan="5" class="px-4 py-6 text-center text-slate-400 text-xs">No off-duty notices sent yet.</td></tr>' : offList.map(n => {
+                    const ackIds = Array.isArray(n.acknowledgedBy) ? n.acknowledgedBy : [];
+                    const ackNames = ackIds.map(id => db.staff.find(s => s.id === id)?.name || id);
+                    const seenLabel = n.staffId === 'ALL'
+                      ? `${ackIds.length}/${activeStaffIds.length} seen${ackNames.length ? ` (${ackNames.join(', ')})` : ''}`
+                      : (ackIds.includes(n.staffId) ? 'Seen' : 'Not yet seen');
+                    return `
+                      <tr>
+                        <td class="px-4 py-2.5 whitespace-nowrap font-bold text-indigo-900">${escapeHtml(n.date)} <span class="text-[11px] font-normal text-slate-400">(${escapeHtml(formatDayName(n.date))})</span></td>
+                        <td class="px-4 py-2.5 font-bold">${escapeHtml(n.staffName)}</td>
+                        <td class="px-4 py-2.5 text-xs text-slate-700 font-medium">${escapeHtml(n.reason || '-')}</td>
+                        <td class="px-4 py-2.5 text-xs">
+                          <span class="px-2 py-0.5 rounded-full font-bold ${ackIds.length > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+                            ${escapeHtml(seenLabel)}
+                          </span>
+                        </td>
+                        <td class="px-4 py-2.5 text-right">
+                          <button onclick="deleteOffDutyNotice('${n.id}')" class="p-1.5 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </section>
 
           <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
@@ -2406,47 +2524,6 @@
                           <button onclick="rejectAbsentRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold mr-1">Reject</button>
                         ` : ''}
                         <button onclick="deleteAbsentRequest('${r.id}')" class="p-1.5 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
-                      </td>
-                    </tr>
-                  `).join('')}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-              <div class="flex items-center gap-2.5">
-                <div class="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center">
-                  <i data-lucide="bell-ring" class="w-5 h-5"></i>
-                </div>
-                <div>
-                  <h3 class="font-bold text-slate-800">Off-Duty / No Duty Notices</h3>
-                  <p class="text-xs text-slate-500">Advance notices sent to staff when there is no duty.</p>
-                </div>
-              </div>
-              <button onclick="openOffDutyNoticeModal()" class="px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-bold hover:bg-indigo-100">
-                + Send Notice
-              </button>
-            </div>
-            <div class="overflow-x-auto max-h-56 overflow-y-auto">
-              <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0 border-b border-slate-100">
-                  <tr>
-                    <th class="text-left px-4 py-2.5">Date</th>
-                    <th class="text-left px-4 py-2.5">Target</th>
-                    <th class="text-left px-4 py-2.5">Notice / Reason</th>
-                    <th class="text-right px-4 py-2.5">Action</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100">
-                  ${offList.length === 0 ? '<tr><td colspan="4" class="px-4 py-6 text-center text-slate-400 text-xs">No off-duty notices sent yet.</td></tr>' : offList.map(n => `
-                    <tr>
-                      <td class="px-4 py-2.5 whitespace-nowrap font-semibold">${escapeHtml(n.date)}</td>
-                      <td class="px-4 py-2.5 font-bold">${escapeHtml(n.staffName)}</td>
-                      <td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(n.reason || '-')}</td>
-                      <td class="px-4 py-2.5 text-right">
-                        <button onclick="deleteOffDutyNotice('${n.id}')" class="p-1.5 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
                       </td>
                     </tr>
                   `).join('')}
