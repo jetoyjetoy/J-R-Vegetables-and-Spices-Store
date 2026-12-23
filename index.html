@@ -140,6 +140,7 @@
         stockMovements: [],
         cashAudits: [],
         bonusValeHistory: [],
+        withdrawalRequests: [],
         logs: []
       };
     }
@@ -236,6 +237,8 @@
         { id: 'BVH-3', date: dayMinus(3), staffId: 'STF-2', staffName: 'Michelle', type: 'Bonus', amount: 100, note: 'Perfect attendance incentive', timestamp: new Date().toISOString() }
       ];
 
+      const withdrawalRequests = [];
+
       const logs = [
         { id: 'LOG-1', timestamp: new Date().toISOString(), user: 'System', module: 'System', action: 'INIT', details: 'Sample data initialized for J&R Vegetables and Spices Store.' }
       ];
@@ -249,6 +252,7 @@
         cashAudits,
         attendance,
         bonusValeHistory,
+        withdrawalRequests,
         logs,
         deletedIds: emptyDeletedIds(),
         settings: {
@@ -295,6 +299,7 @@
         cashAudits: Array.isArray(safeData.cashAudits) ? safeData.cashAudits : [],
         attendance: safeData.attendance && typeof safeData.attendance === 'object' ? safeData.attendance : {},
         bonusValeHistory: Array.isArray(safeData.bonusValeHistory) ? safeData.bonusValeHistory : [],
+        withdrawalRequests: Array.isArray(safeData.withdrawalRequests) ? safeData.withdrawalRequests : [],
         logs: Array.isArray(safeData.logs) ? safeData.logs : [],
         deletedIds: {
           staff: Array.isArray(del.staff) ? del.staff.map(String) : [],
@@ -303,6 +308,7 @@
           stockMovements: Array.isArray(del.stockMovements) ? del.stockMovements.map(String) : [],
           cashAudits: Array.isArray(del.cashAudits) ? del.cashAudits.map(String) : [],
           bonusValeHistory: Array.isArray(del.bonusValeHistory) ? del.bonusValeHistory.map(String) : [],
+          withdrawalRequests: Array.isArray(del.withdrawalRequests) ? del.withdrawalRequests.map(String) : [],
           logs: Array.isArray(del.logs) ? del.logs.map(String) : []
         },
         settings: {
@@ -348,6 +354,7 @@
         stockMovements: new Set(mergedDel.stockMovements),
         cashAudits: new Set(mergedDel.cashAudits),
         bonusValeHistory: new Set(mergedDel.bonusValeHistory),
+        withdrawalRequests: new Set(mergedDel.withdrawalRequests),
         logs: new Set(mergedDel.logs)
       };
 
@@ -360,6 +367,7 @@
         stockMovements: mergeArrayById(loc.stockMovements, rem.stockMovements, delSets.stockMovements),
         cashAudits: mergeArrayById(loc.cashAudits, rem.cashAudits, delSets.cashAudits),
         bonusValeHistory: mergeArrayById(loc.bonusValeHistory, rem.bonusValeHistory, delSets.bonusValeHistory),
+        withdrawalRequests: mergeArrayById(loc.withdrawalRequests, rem.withdrawalRequests, delSets.withdrawalRequests),
         logs: mergeArrayById(loc.logs, rem.logs, delSets.logs).slice(0, 500),
         deletedIds: mergedDel,
         settings: {
@@ -889,11 +897,13 @@
       if (!currentUser) return renderLogin();
       if (currentUser.role === 'staff') return renderStaffDashboard();
 
+      const pendingCount = (db.withdrawalRequests || []).filter(r => r.status === 'Pending').length;
+
       const navItems = [
         { id: 'shipments', label: 'Shipments', shortLabel: 'Ships', icon: 'ship' },
         { id: 'stock', label: 'Stock Movements', shortLabel: 'Stock', icon: 'boxes' },
         { id: 'cash', label: 'Cash Audits', shortLabel: 'Cash', icon: 'banknote' },
-        { id: 'staff', label: 'Staff & Payroll', shortLabel: 'Staff', icon: 'users' },
+        { id: 'staff', label: 'Staff & Payroll', shortLabel: 'Staff', icon: 'users', badge: pendingCount },
         { id: 'logs', label: 'Audit Logs', shortLabel: 'Logs', icon: 'history' },
         { id: 'backup', label: 'Backup & Sync', shortLabel: 'Sync', icon: 'cloud-upload' }
       ];
@@ -913,9 +923,12 @@
             <nav class="flex-1 p-3 space-y-1 overflow-y-auto">
               ${navItems.map(n => `
                 <button onclick="switchTab('${n.id}')"
-                  class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${activeTab === n.id ? 'bg-emerald-600 text-white shadow' : 'text-emerald-100/80 hover:bg-emerald-900 hover:text-white'}">
-                  <i data-lucide="${n.icon}" class="w-4 h-4 shrink-0"></i>
-                  <span>${n.label}</span>
+                  class="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${activeTab === n.id ? 'bg-emerald-600 text-white shadow' : 'text-emerald-100/80 hover:bg-emerald-900 hover:text-white'}">
+                  <div class="flex items-center gap-3">
+                    <i data-lucide="${n.icon}" class="w-4 h-4 shrink-0"></i>
+                    <span>${n.label}</span>
+                  </div>
+                  ${n.badge > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-amber-950">${n.badge}</span>` : ''}
                 </button>
               `).join('')}
             </nav>
@@ -947,9 +960,10 @@
           <nav class="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 flex items-center justify-around px-1 py-1.5 shadow-lg">
             ${navItems.map(n => `
               <button onclick="switchTab('${n.id}')"
-                class="flex flex-col items-center justify-center px-1.5 py-1 rounded-xl text-[10px] font-bold transition ${activeTab === n.id ? 'text-emerald-700 bg-emerald-50' : 'text-slate-500 hover:text-slate-800'}">
+                class="relative flex flex-col items-center justify-center px-1.5 py-1 rounded-xl text-[10px] font-bold transition ${activeTab === n.id ? 'text-emerald-700 bg-emerald-50' : 'text-slate-500 hover:text-slate-800'}">
                 <i data-lucide="${n.icon}" class="w-4 h-4 mb-0.5"></i>
                 <span>${n.shortLabel}</span>
+                ${n.badge > 0 ? `<span class="absolute -top-0.5 right-0 w-4 h-4 rounded-full text-[9px] font-black bg-amber-400 text-amber-950 flex items-center justify-center">${n.badge}</span>` : ''}
               </button>
             `).join('')}
           </nav>
@@ -1003,6 +1017,7 @@
       const cutoffFormatted = formatTime12Hr(cutoffTime);
       const p = calcStaffPayroll(staff, payrollStart, payrollEnd);
       const myHistory = (db.bonusValeHistory || []).filter(h => h.staffId === staff.id);
+      const myWithdrawals = (db.withdrawalRequests || []).filter(r => r.staffId === staff.id);
       const myTimeLogs = p.attendanceLogs.slice().reverse();
 
       document.getElementById('app').innerHTML = `
@@ -1063,12 +1078,15 @@
               </div>
             </div>
 
-            <section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-600 via-emerald-700 to-teal-900 text-white p-6 sm:p-8 shadow-xl text-center space-y-2">
+            <section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-600 via-emerald-700 to-teal-900 text-white p-6 sm:p-8 shadow-xl text-center space-y-3">
               <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 text-emerald-100 text-xs font-bold uppercase tracking-wider">
                 <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Your Take-Home Pay
               </div>
               <p class="text-xs text-emerald-100">NET PAY (${payrollStart} to ${payrollEnd})</p>
               <div class="text-4xl sm:text-6xl font-black tracking-tight py-1">${formatPHP(p.netPay)}</div>
+              <button onclick="openWithdrawalRequestModal('${staff.id}')" class="mt-2 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-amber-950 font-extrabold text-sm shadow-lg transition">
+                <i data-lucide="hand-coins" class="w-4 h-4"></i> Request Cash Advance (Vale)
+              </button>
               <p class="text-xs text-emerald-100/90">Salamat gid sa imo sipag sa J&amp;R Store!</p>
             </section>
 
@@ -1090,6 +1108,41 @@
               <div class="bg-white rounded-2xl p-4 border border-slate-200">
                 <p class="text-[11px] font-bold uppercase text-slate-400">Total Vale</p>
                 <p class="text-xl font-extrabold text-red-600 mt-1">-${formatPHP(p.totalVale)}</p>
+              </div>
+            </section>
+
+            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                <h2 class="font-bold text-slate-800 flex items-center gap-2 text-sm">
+                  <i data-lucide="hand-coins" class="w-4 h-4 text-amber-600"></i> My Cash Advance / Withdrawal Requests
+                </h2>
+                <button onclick="openWithdrawalRequestModal('${staff.id}')" class="text-xs font-bold text-emerald-700 hover:underline">+ New Request</button>
+              </div>
+              <div class="overflow-x-auto max-h-56 overflow-y-auto">
+                <table class="w-full text-sm">
+                  <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0">
+                    <tr>
+                      <th class="text-left px-4 py-2.5">Date</th>
+                      <th class="text-right px-4 py-2.5">Amount</th>
+                      <th class="text-center px-4 py-2.5">Status</th>
+                      <th class="text-left px-4 py-2.5">Reason / Note</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${myWithdrawals.length === 0 ? '<tr><td colspan="4" class="px-4 py-6 text-center text-slate-400 text-xs">No cash advance requests yet.</td></tr>' : myWithdrawals.map(r => `
+                      <tr>
+                        <td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(r.date)}</td>
+                        <td class="px-4 py-2.5 text-right font-bold text-slate-800">${formatPHP(r.amount)}</td>
+                        <td class="px-4 py-2.5 text-center">
+                          <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}">
+                            ${escapeHtml(r.status)}
+                          </span>
+                        </td>
+                        <td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(r.note || '-')}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
               </div>
             </section>
 
@@ -1186,6 +1239,106 @@
       if (window.lucide) lucide.createIcons();
       if (!todayStatus) startStaffClock();
       else if (staffClockTimer) clearInterval(staffClockTimer);
+    }
+
+    function openWithdrawalRequestModal(staffId) {
+      const staff = db.staff.find(s => s.id === staffId);
+      if (!staff) return;
+      const p = calcStaffPayroll(staff, payrollStart, payrollEnd);
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 class="text-lg font-extrabold">Request Cash Advance (Vale)</h3>
+              <p class="text-xs text-slate-500">Available estimated Net Pay: <strong class="text-emerald-700">${formatPHP(p.netPay)}</strong></p>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <form id="wd-form" class="space-y-4">
+            <div>
+              <label class="text-xs font-bold text-slate-600">Amount to Request (₱)</label>
+              <input id="wd-amount" type="number" min="1" step="0.01" required placeholder="e.g. 500" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-base font-bold" />
+            </div>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Reason / Note</label>
+              <input id="wd-note" type="text" placeholder="e.g. Pamasahe, groceries, emergency..." class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            </div>
+            <div class="flex justify-end gap-2">
+              <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-sm font-bold">Submit Request</button>
+            </div>
+          </form>
+        </div>
+      `, 'max-w-md');
+
+      document.getElementById('wd-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const amount = Number(document.getElementById('wd-amount').value || 0);
+        const note = document.getElementById('wd-note').value.trim();
+        if (amount <= 0) {
+          showToast('Please enter a valid amount.', 'error');
+          return;
+        }
+        const rec = {
+          id: uid('WDR'),
+          date: todayStr(),
+          staffId: staff.id,
+          staffName: staff.name,
+          amount,
+          note,
+          status: 'Pending',
+          timestamp: new Date().toISOString()
+        };
+        if (!Array.isArray(db.withdrawalRequests)) db.withdrawalRequests = [];
+        db.withdrawalRequests.unshift(rec);
+        addLog('Cash Advance', 'REQUEST', `${staff.name} requested cash advance of ${formatPHP(amount)}${note ? ` (${note})` : ''}`, true);
+        closeModal();
+        showToast('Cash advance request sent to Admin!', 'success');
+        renderStaffDashboard();
+      });
+    }
+
+    function approveWithdrawal(id) {
+      const req = (db.withdrawalRequests || []).find(r => r.id === id);
+      if (!req || req.status !== 'Pending') return;
+      req.status = 'Approved';
+      req.processedBy = currentUser?.name || 'Admin';
+      req.processedAt = new Date().toISOString();
+
+      // Auto-record as Vale (-) in bonusValeHistory so payroll deducts it immediately
+      db.bonusValeHistory.unshift({
+        id: uid('BVH'),
+        date: todayStr(),
+        staffId: req.staffId,
+        staffName: req.staffName,
+        type: 'Vale',
+        amount: Number(req.amount || 0),
+        note: req.note ? `Cash Advance: ${req.note}` : 'Approved Cash Advance Request',
+        timestamp: new Date().toISOString()
+      });
+
+      addLog('Cash Advance', 'APPROVE', `Approved ${req.staffName}'s cash advance of ${formatPHP(req.amount)} (added to Vale)`, true);
+      showToast(`Approved! ${formatPHP(req.amount)} deducted as Vale.`, 'success');
+      renderApp();
+    }
+
+    function rejectWithdrawal(id) {
+      const req = (db.withdrawalRequests || []).find(r => r.id === id);
+      if (!req || req.status !== 'Pending') return;
+      req.status = 'Rejected';
+      req.processedBy = currentUser?.name || 'Admin';
+      req.processedAt = new Date().toISOString();
+      addLog('Cash Advance', 'REJECT', `Rejected ${req.staffName}'s cash advance request of ${formatPHP(req.amount)}`, true);
+      showToast(`Rejected request from ${req.staffName}.`, 'info');
+      renderApp();
+    }
+
+    function deleteWithdrawal(id) {
+      db.withdrawalRequests = (db.withdrawalRequests || []).filter(r => r.id !== id);
+      recordDeletedId('withdrawalRequests', id);
+      addLog('Cash Advance', 'DELETE', `Deleted cash advance request ${id}`, true);
+      showToast('Request deleted.', 'info');
+      renderApp();
     }
 
     function staffTimeInNow(staffId) {
@@ -1858,13 +2011,15 @@
         const mt = bvFilterType === 'ALL' || h.type === bvFilterType;
         return ms && mt;
       });
+      const wdList = db.withdrawalRequests || [];
+      const pendingWd = wdList.filter(r => r.status === 'Pending').length;
 
       container.innerHTML = `
         <div class="space-y-6">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 class="text-2xl font-extrabold text-slate-900">Staff &amp; Payroll</h2>
-              <p class="text-sm text-slate-500">₱300/day rate, attendance check-in times, Bonus &amp; Vale history, and staff logins.</p>
+              <p class="text-sm text-slate-500">₱300/day rate, attendance check-in times, Cash Advance requests, Bonus &amp; Vale history.</p>
             </div>
             <div class="flex flex-wrap gap-2">
               <button onclick="openStaffModal()" class="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-1.5">
@@ -1878,6 +2033,59 @@
               </button>
             </div>
           </div>
+
+          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center">
+                  <i data-lucide="hand-coins" class="w-5 h-5"></i>
+                </div>
+                <div>
+                  <h3 class="font-bold text-slate-800 flex items-center gap-2">
+                    Cash Advance / Withdrawal Requests
+                    ${pendingWd > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-amber-950">${pendingWd} Pending</span>` : ''}
+                  </h3>
+                  <p class="text-xs text-slate-500">Approving automatically deducts the amount as <strong>Vale (-)</strong> in Payroll.</p>
+                </div>
+              </div>
+            </div>
+            <div class="overflow-x-auto max-h-72 overflow-y-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0 border-b border-slate-100">
+                  <tr>
+                    <th class="text-left px-4 py-2.5">Date</th>
+                    <th class="text-left px-4 py-2.5">Staff Name</th>
+                    <th class="text-right px-4 py-2.5">Amount</th>
+                    <th class="text-left px-4 py-2.5">Reason / Note</th>
+                    <th class="text-center px-4 py-2.5">Status</th>
+                    <th class="text-right px-4 py-2.5">Actions</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${wdList.length === 0 ? '<tr><td colspan="6" class="px-4 py-6 text-center text-slate-400 text-xs">No cash advance requests yet.</td></tr>' : wdList.map(r => `
+                    <tr>
+                      <td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(r.date)}</td>
+                      <td class="px-4 py-2.5 font-bold">${escapeHtml(r.staffName)}</td>
+                      <td class="px-4 py-2.5 text-right font-black text-slate-800">${formatPHP(r.amount)}</td>
+                      <td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(r.note || '-')}</td>
+                      <td class="px-4 py-2.5 text-center">
+                        <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}">
+                          ${escapeHtml(r.status)}
+                        </span>
+                      </td>
+                      <td class="px-4 py-2.5 text-right whitespace-nowrap">
+                        ${r.status === 'Pending' ? `
+                          <button onclick="approveWithdrawal('${r.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold mr-1">Approve</button>
+                          <button onclick="rejectWithdrawal('${r.id}')" class="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold mr-1">Reject</button>
+                        ` : ''}
+                        <button onclick="deleteWithdrawal('${r.id}')" class="p-1.5 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </section>
 
           <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-3">
