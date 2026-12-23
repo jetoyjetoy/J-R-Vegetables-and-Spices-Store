@@ -295,11 +295,11 @@
         bonusValeHistory: Array.isArray(safeData.bonusValeHistory) ? safeData.bonusValeHistory : [],
         logs: Array.isArray(safeData.logs) ? safeData.logs : [],
         deletedIds: {
-          shipments: Array.isArray(del.shipments) ? del.shipments : [],
-          stockMovements: Array.isArray(del.stockMovements) ? del.stockMovements : [],
-          cashAudits: Array.isArray(del.cashAudits) ? del.cashAudits : [],
-          bonusValeHistory: Array.isArray(del.bonusValeHistory) ? del.bonusValeHistory : [],
-          logs: Array.isArray(del.logs) ? del.logs : []
+          shipments: Array.isArray(del.shipments) ? del.shipments.map(String) : [],
+          stockMovements: Array.isArray(del.stockMovements) ? del.stockMovements.map(String) : [],
+          cashAudits: Array.isArray(del.cashAudits) ? del.cashAudits.map(String) : [],
+          bonusValeHistory: Array.isArray(del.bonusValeHistory) ? del.bonusValeHistory.map(String) : [],
+          logs: Array.isArray(del.logs) ? del.logs.map(String) : []
         },
         settings: {
           cloudSyncUrl: safeData.settings?.cloudSyncUrl || '',
@@ -314,26 +314,35 @@
       if (!id) return;
       if (!db.deletedIds) db.deletedIds = emptyDeletedIds();
       const cur = Array.isArray(db.deletedIds[collectionKey]) ? db.deletedIds[collectionKey] : [];
-      db.deletedIds[collectionKey] = Array.from(new Set([...cur, id]));
+      db.deletedIds[collectionKey] = Array.from(new Set([...cur.map(String), String(id)])).slice(-300);
     }
 
     function mergeArrayById(localArr, remoteArr, deletedSet) {
       const map = new Map();
-      (Array.isArray(remoteArr) ? remoteArr : []).forEach(x => { if (x && x.id) map.set(x.id, x); });
-      (Array.isArray(localArr) ? localArr : []).forEach(x => { if (x && x.id) map.set(x.id, x); });
-      (deletedSet || new Set()).forEach(id => map.delete(id));
+      (Array.isArray(remoteArr) ? remoteArr : []).forEach(x => { if (x && x.id) map.set(String(x.id), x); });
+      (Array.isArray(localArr) ? localArr : []).forEach(x => { if (x && x.id) map.set(String(x.id), x); });
+      (deletedSet || new Set()).forEach(id => map.delete(String(id)));
       return Array.from(map.values());
     }
 
-    function mergeClientWithRemote(localData, remoteData, preserveUrl, preserveAutoSync, lastSyncIso) {
+    function mergeClientWithRemote(localData, remoteData, preserveUrl, preserveAutoSync, lastSyncIso, remoteDeletedOverride) {
       const loc = normalizeSchema(localData);
       const rem = normalizeSchema(remoteData);
+      const remDel = remoteDeletedOverride && typeof remoteDeletedOverride === 'object' ? remoteDeletedOverride : rem.deletedIds;
+
+      const mergedDel = emptyDeletedIds();
+      Object.keys(mergedDel).forEach(k => {
+        const a = Array.isArray(loc.deletedIds?.[k]) ? loc.deletedIds[k] : [];
+        const b = Array.isArray(remDel?.[k]) ? remDel[k] : [];
+        mergedDel[k] = Array.from(new Set([...a, ...b].map(String))).slice(-300);
+      });
+
       const delSets = {
-        shipments: new Set(loc.deletedIds.shipments),
-        stockMovements: new Set(loc.deletedIds.stockMovements),
-        cashAudits: new Set(loc.deletedIds.cashAudits),
-        bonusValeHistory: new Set(loc.deletedIds.bonusValeHistory),
-        logs: new Set(loc.deletedIds.logs)
+        shipments: new Set(mergedDel.shipments),
+        stockMovements: new Set(mergedDel.stockMovements),
+        cashAudits: new Set(mergedDel.cashAudits),
+        bonusValeHistory: new Set(mergedDel.bonusValeHistory),
+        logs: new Set(mergedDel.logs)
       };
 
       const merged = {
@@ -346,7 +355,7 @@
         cashAudits: mergeArrayById(loc.cashAudits, rem.cashAudits, delSets.cashAudits),
         bonusValeHistory: mergeArrayById(loc.bonusValeHistory, rem.bonusValeHistory, delSets.bonusValeHistory),
         logs: mergeArrayById(loc.logs, rem.logs, delSets.logs).slice(0, 500),
-        deletedIds: loc.deletedIds,
+        deletedIds: mergedDel,
         settings: {
           ...rem.settings,
           cloudSyncUrl: preserveUrl,
@@ -439,10 +448,17 @@
 
         if (!res.ok && !json) throw new Error(`HTTP ${res.status}`);
 
-        Object.keys(emptyDeletedIds()).forEach(k => {
-          const sentSet = new Set(sentDeleted[k] || []);
-          db.deletedIds[k] = (db.deletedIds[k] || []).filter(id => !sentSet.has(id));
-        });
+        // Keep server tombstones so deleted entries never come back on pull/reload
+        if (json && json.deletedIds && typeof json.deletedIds === 'object') {
+          const mergedDel = emptyDeletedIds();
+          Object.keys(mergedDel).forEach(k => {
+            mergedDel[k] = Array.from(new Set([
+              ...(db.deletedIds?.[k] || []),
+              ...(json.deletedIds[k] || [])
+            ].map(String))).slice(-300);
+          });
+          db.deletedIds = mergedDel;
+        }
 
         pendingCloudDirty = false;
         db.settings.lastSync = json?.updatedAt || updatedAt;
@@ -528,7 +544,7 @@
           const prevUrl = db.settings.cloudSyncUrl;
           const prevAuto = db.settings.autoSync;
           const syncIso = raw?.updatedAt || new Date().toISOString();
-          db = mergeClientWithRemote(db, remote, prevUrl, prevAuto, syncIso);
+          db = mergeClientWithRemote(db, remote, prevUrl, prevAuto, syncIso, raw?.deletedIds);
 
           localStorage.setItem(STORE_KEY, JSON.stringify(db));
           updateSyncStatusUI('synced');
@@ -2671,7 +2687,7 @@
         if (data && Array.isArray(data.staff) && Array.isArray(data.users)) {
           const prevAuto = db.settings.autoSync;
           const syncIso = raw?.updatedAt || new Date().toISOString();
-          db = mergeClientWithRemote(db, data, url, prevAuto, syncIso);
+          db = mergeClientWithRemote(db, data, url, prevAuto, syncIso, raw?.deletedIds);
           addLog('Cloud Sync', 'PULL', 'Pulled and merged store data from Cloud Sync URL.');
           saveDB(pendingCloudDirty);
           updateSyncStatusUI(pendingCloudDirty ? 'idle' : 'synced');
