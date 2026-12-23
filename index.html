@@ -61,6 +61,12 @@
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     }
 
+    function tomorrowStr() {
+      const d = new Date();
+      d.setDate(d.getDate() + 1);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+
     function firstDayOfMonthStr() {
       const d = new Date();
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
@@ -141,6 +147,8 @@
         cashAudits: [],
         bonusValeHistory: [],
         withdrawalRequests: [],
+        absentRequests: [],
+        offDutyNotices: [],
         logs: []
       };
     }
@@ -238,6 +246,8 @@
       ];
 
       const withdrawalRequests = [];
+      const absentRequests = [];
+      const offDutyNotices = [];
 
       const logs = [
         { id: 'LOG-1', timestamp: new Date().toISOString(), user: 'System', module: 'System', action: 'INIT', details: 'Sample data initialized for J&R Vegetables and Spices Store.' }
@@ -253,6 +263,8 @@
         attendance,
         bonusValeHistory,
         withdrawalRequests,
+        absentRequests,
+        offDutyNotices,
         logs,
         deletedIds: emptyDeletedIds(),
         settings: {
@@ -300,6 +312,8 @@
         attendance: safeData.attendance && typeof safeData.attendance === 'object' ? safeData.attendance : {},
         bonusValeHistory: Array.isArray(safeData.bonusValeHistory) ? safeData.bonusValeHistory : [],
         withdrawalRequests: Array.isArray(safeData.withdrawalRequests) ? safeData.withdrawalRequests : [],
+        absentRequests: Array.isArray(safeData.absentRequests) ? safeData.absentRequests : [],
+        offDutyNotices: Array.isArray(safeData.offDutyNotices) ? safeData.offDutyNotices : [],
         logs: Array.isArray(safeData.logs) ? safeData.logs : [],
         deletedIds: {
           staff: Array.isArray(del.staff) ? del.staff.map(String) : [],
@@ -309,6 +323,8 @@
           cashAudits: Array.isArray(del.cashAudits) ? del.cashAudits.map(String) : [],
           bonusValeHistory: Array.isArray(del.bonusValeHistory) ? del.bonusValeHistory.map(String) : [],
           withdrawalRequests: Array.isArray(del.withdrawalRequests) ? del.withdrawalRequests.map(String) : [],
+          absentRequests: Array.isArray(del.absentRequests) ? del.absentRequests.map(String) : [],
+          offDutyNotices: Array.isArray(del.offDutyNotices) ? del.offDutyNotices.map(String) : [],
           logs: Array.isArray(del.logs) ? del.logs.map(String) : []
         },
         settings: {
@@ -394,6 +410,8 @@
         cashAudits: new Set(mergedDel.cashAudits),
         bonusValeHistory: new Set(mergedDel.bonusValeHistory),
         withdrawalRequests: new Set(mergedDel.withdrawalRequests),
+        absentRequests: new Set(mergedDel.absentRequests),
+        offDutyNotices: new Set(mergedDel.offDutyNotices),
         logs: new Set(mergedDel.logs)
       };
 
@@ -407,6 +425,8 @@
         cashAudits: mergeArrayById(loc.cashAudits, rem.cashAudits, delSets.cashAudits),
         bonusValeHistory: mergeArrayById(loc.bonusValeHistory, rem.bonusValeHistory, delSets.bonusValeHistory),
         withdrawalRequests: mergeArrayByIdSmart(loc.withdrawalRequests, rem.withdrawalRequests, delSets.withdrawalRequests),
+        absentRequests: mergeArrayByIdSmart(loc.absentRequests, rem.absentRequests, delSets.absentRequests),
+        offDutyNotices: mergeArrayById(loc.offDutyNotices, rem.offDutyNotices, delSets.offDutyNotices),
         logs: mergeArrayById(loc.logs, rem.logs, delSets.logs).slice(0, 500),
         deletedIds: mergedDel,
         settings: {
@@ -574,7 +594,7 @@
     async function backgroundPullCheck() {
       const url = (db?.settings?.cloudSyncUrl || '').trim();
       if (!url || !navigator.onLine || isSyncingNow || pendingCloudDirty) return;
-      if (Date.now() - (lastLocalMutationAt || 0) < 30000) return;
+      if (Date.now() - (lastLocalMutationAt || 0) < 12000) return;
 
       try {
         const res = await fetch(`${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`, { cache: 'no-store' });
@@ -590,8 +610,8 @@
         const isRemoteNewer = remoteUpdated > localUpdated + 1000;
         const hasLogChange = Boolean(remoteTopLog && remoteTopLog !== localTopLog);
 
-        if (isRemoteNewer && (hasLogChange || remoteUpdated > localUpdated + 5000)) {
-          if (pendingCloudDirty || Date.now() - (lastLocalMutationAt || 0) < 30000) return;
+        if (isRemoteNewer || hasLogChange) {
+          if (pendingCloudDirty || Date.now() - (lastLocalMutationAt || 0) < 12000) return;
 
           const prevUrl = db.settings.cloudSyncUrl;
           const prevAuto = db.settings.autoSync;
@@ -623,7 +643,7 @@
         }
       });
       if (autoPullTimer) clearInterval(autoPullTimer);
-      autoPullTimer = setInterval(backgroundPullCheck, 25000);
+      autoPullTimer = setInterval(backgroundPullCheck, 15000);
     }
 
     function addLog(module, action, details, immediateSync = false) {
@@ -936,7 +956,9 @@
       if (!currentUser) return renderLogin();
       if (currentUser.role === 'staff') return renderStaffDashboard();
 
-      const pendingCount = (db.withdrawalRequests || []).filter(r => r.status === 'Pending').length;
+      const pendingWdCount = (db.withdrawalRequests || []).filter(r => r.status === 'Pending').length;
+      const pendingAbsCount = (db.absentRequests || []).filter(r => r.status === 'Pending').length;
+      const pendingCount = pendingWdCount + pendingAbsCount;
 
       const navItems = [
         { id: 'shipments', label: 'Shipments', shortLabel: 'Ships', icon: 'ship' },
@@ -1060,6 +1082,15 @@
         .filter(r => r.staffId === staff.id)
         .slice()
         .sort((a, b) => Date.parse(b.updatedAt || b.processedAt || b.timestamp || 0) - Date.parse(a.updatedAt || a.processedAt || a.timestamp || 0));
+      const myAbsentRequests = (db.absentRequests || [])
+        .filter(r => r.staffId === staff.id)
+        .slice()
+        .sort((a, b) => Date.parse(b.updatedAt || b.processedAt || b.timestamp || 0) - Date.parse(a.updatedAt || a.processedAt || a.timestamp || 0));
+      const myOffDutyNotices = (db.offDutyNotices || [])
+        .filter(n => n.staffId === staff.id || n.staffId === 'ALL')
+        .slice()
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+      const upcomingOffDuty = myOffDutyNotices.filter(n => (n.date || '') >= today);
       const myTimeLogs = p.attendanceLogs.slice().reverse();
 
       document.getElementById('app').innerHTML = `
@@ -1082,6 +1113,27 @@
           </header>
 
           <main class="flex-1 max-w-3xl w-full mx-auto p-4 sm:p-6 space-y-5">
+            ${upcomingOffDuty.length > 0 ? `
+              <section class="rounded-2xl bg-indigo-950 text-white p-4 sm:p-5 border border-indigo-700 shadow-md space-y-2">
+                <div class="flex items-center gap-2 text-indigo-200 text-xs font-black uppercase tracking-wider">
+                  <i data-lucide="bell-ring" class="w-4 h-4 text-amber-300"></i> Off-Duty / No Duty Notice from Admin
+                </div>
+                <div class="space-y-1.5">
+                  ${upcomingOffDuty.map(n => `
+                    <div class="bg-white/10 rounded-xl px-3.5 py-2.5 text-sm flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span class="font-extrabold text-amber-300">${escapeHtml(n.date)}</span>
+                        <span class="text-indigo-100 ml-2">${escapeHtml(n.reason || 'No duty scheduled for this day.')}</span>
+                      </div>
+                      <span class="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-indigo-800 text-indigo-100">
+                        ${n.staffId === 'ALL' ? 'All Staff' : 'Personal'}
+                      </span>
+                    </div>
+                  `).join('')}
+                </div>
+              </section>
+            ` : ''}
+
             <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
               <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div>
@@ -1126,9 +1178,14 @@
               </div>
               <p class="text-xs text-emerald-100">NET PAY (${payrollStart} to ${payrollEnd})</p>
               <div class="text-4xl sm:text-6xl font-black tracking-tight py-1">${formatPHP(p.netPay)}</div>
-              <button onclick="openWithdrawalRequestModal('${staff.id}')" class="mt-2 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-amber-950 font-extrabold text-sm shadow-lg transition">
-                <i data-lucide="hand-coins" class="w-4 h-4"></i> Request Cash Advance (Vale)
-              </button>
+              <div class="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                <button onclick="openWithdrawalRequestModal('${staff.id}')" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-amber-950 font-extrabold text-sm shadow-lg transition">
+                  <i data-lucide="hand-coins" class="w-4 h-4"></i> Request Cash Advance (Vale)
+                </button>
+                <button onclick="openAbsentRequestModal('${staff.id}')" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/30 font-extrabold text-sm shadow-lg transition">
+                  <i data-lucide="calendar-x" class="w-4 h-4"></i> Request Absent / Leave
+                </button>
+              </div>
               <p class="text-xs text-emerald-100/90">Salamat gid sa imo sipag sa J&amp;R Store!</p>
             </section>
 
@@ -1150,6 +1207,41 @@
               <div class="bg-white rounded-2xl p-4 border border-slate-200">
                 <p class="text-[11px] font-bold uppercase text-slate-400">Total Vale</p>
                 <p class="text-xl font-extrabold text-red-600 mt-1">-${formatPHP(p.totalVale)}</p>
+              </div>
+            </section>
+
+            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                <h2 class="font-bold text-slate-800 flex items-center gap-2 text-sm">
+                  <i data-lucide="calendar-x" class="w-4 h-4 text-rose-600"></i> My Absent / Leave Requests
+                </h2>
+                <button onclick="openAbsentRequestModal('${staff.id}')" class="text-xs font-bold text-emerald-700 hover:underline">+ Request Absent</button>
+              </div>
+              <div class="overflow-x-auto max-h-56 overflow-y-auto">
+                <table class="w-full text-sm">
+                  <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0">
+                    <tr>
+                      <th class="text-left px-4 py-2.5">Date</th>
+                      <th class="text-left px-4 py-2.5">Valid Reason</th>
+                      <th class="text-center px-4 py-2.5">Status</th>
+                      <th class="text-left px-4 py-2.5">Admin Note</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${myAbsentRequests.length === 0 ? '<tr><td colspan="4" class="px-4 py-6 text-center text-slate-400 text-xs">No absent requests yet.</td></tr>' : myAbsentRequests.map(r => `
+                      <tr>
+                        <td class="px-4 py-2.5 whitespace-nowrap font-semibold">${escapeHtml(r.date)}</td>
+                        <td class="px-4 py-2.5 text-xs text-slate-700">${escapeHtml(r.reason || '-')}</td>
+                        <td class="px-4 py-2.5 text-center">
+                          <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}">
+                            ${escapeHtml(r.status)}
+                          </span>
+                        </td>
+                        <td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(r.adminNote || '-')}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
               </div>
             </section>
 
@@ -1342,14 +1434,193 @@
       });
     }
 
-    function approveWithdrawal(id) {
-      const req = (db.withdrawalRequests || []).find(r => r.id === id);
+    function openAbsentRequestModal(staffId) {
+      const staff = db.staff.find(s => s.id === staffId);
+      if (!staff) return;
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 class="text-lg font-extrabold">Request Absent / Leave</h3>
+              <p class="text-xs text-slate-500">Requires Admin approval and a valid reason.</p>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <form id="abs-form" class="space-y-4">
+            <div>
+              <label class="text-xs font-bold text-slate-600">Date to be Absent</label>
+              <input id="abs-date" type="date" required value="${tomorrowStr()}" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+            </div>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Valid Reason</label>
+              <textarea id="abs-reason" rows="3" required minlength="5" placeholder="e.g. Fever / checkup, family emergency, school requirement..." class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm"></textarea>
+            </div>
+            <div class="flex justify-end gap-2">
+              <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold">Submit Absent Request</button>
+            </div>
+          </form>
+        </div>
+      `, 'max-w-md');
+
+      document.getElementById('abs-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const date = document.getElementById('abs-date').value;
+        const reason = document.getElementById('abs-reason').value.trim();
+        if (!date || reason.length < 5) {
+          showToast('Please provide a valid reason (at least 5 characters).', 'error');
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        const rec = {
+          id: uid('ABS'),
+          date,
+          staffId: staff.id,
+          staffName: staff.name,
+          reason,
+          status: 'Pending',
+          adminNote: '',
+          timestamp: nowIso,
+          updatedAt: nowIso
+        };
+        if (!Array.isArray(db.absentRequests)) db.absentRequests = [];
+        db.absentRequests.unshift(rec);
+        addLog('Attendance', 'ABSENT_REQUEST', `${staff.name} requested absent on ${date}: ${reason}`, true);
+        closeModal();
+        showToast('Absent request sent for Admin approval!', 'success');
+        renderStaffDashboard();
+      });
+    }
+
+    function approveAbsentRequest(id) {
+      const req = (db.absentRequests || []).find(r => String(r.id) === String(id));
       if (!req || req.status !== 'Pending') return;
       const nowIso = new Date().toISOString();
       req.status = 'Approved';
       req.processedBy = currentUser?.name || 'Admin';
       req.processedAt = nowIso;
       req.updatedAt = nowIso;
+      req.adminNote = req.adminNote || 'Approved absent request';
+
+      setAttendanceEntry(req.date, req.staffId, {
+        status: 'Absent',
+        timeIn: '',
+        timestamp: nowIso,
+        updatedBy: currentUser?.name || 'Admin'
+      });
+
+      addLog('Attendance', 'ABSENT_APPROVE', `Approved ${req.staffName}'s absent request for ${req.date}`, true);
+      showToast(`Approved absent request for ${req.staffName} (${req.date}).`, 'success');
+      renderApp();
+    }
+
+    function rejectAbsentRequest(id) {
+      const req = (db.absentRequests || []).find(r => String(r.id) === String(id));
+      if (!req || req.status !== 'Pending') return;
+      const nowIso = new Date().toISOString();
+      req.status = 'Rejected';
+      req.processedBy = currentUser?.name || 'Admin';
+      req.processedAt = nowIso;
+      req.updatedAt = nowIso;
+      req.adminNote = req.adminNote || 'Rejected absent request';
+
+      addLog('Attendance', 'ABSENT_REJECT', `Rejected ${req.staffName}'s absent request for ${req.date}`, true);
+      showToast(`Rejected absent request from ${req.staffName}.`, 'info');
+      renderApp();
+    }
+
+    function deleteAbsentRequest(id) {
+      db.absentRequests = (db.absentRequests || []).filter(r => String(r.id) !== String(id));
+      recordDeletedId('absentRequests', id);
+      addLog('Attendance', 'ABSENT_DELETE', `Deleted absent request ${id}`, true);
+      showToast('Absent request deleted.', 'info');
+      renderApp();
+    }
+
+    function openOffDutyNoticeModal() {
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 class="text-lg font-extrabold">Notify Off-Duty / No Duty Ahead of Time</h3>
+              <p class="text-xs text-slate-500">Staff will see this notice immediately in their portal.</p>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <form id="off-form" class="space-y-4">
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="text-xs font-bold text-slate-600">Staff</label>
+                <select id="off-staff" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white font-semibold">
+                  <option value="ALL">All Staff</option>
+                  ${db.staff.map(s => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Off-Duty Date</label>
+                <input id="off-date" type="date" required value="${tomorrowStr()}" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+              </div>
+            </div>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Notice / Reason</label>
+              <input id="off-reason" type="text" required placeholder="e.g. Walay abot nga sibuyas, rest day, store maintenance" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            </div>
+            <div class="flex justify-end gap-2">
+              <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-sm font-bold">Send Notice</button>
+            </div>
+          </form>
+        </div>
+      `, 'max-w-md');
+
+      document.getElementById('off-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const staffId = document.getElementById('off-staff').value;
+        const date = document.getElementById('off-date').value;
+        const reason = document.getElementById('off-reason').value.trim();
+        const stf = staffId === 'ALL' ? null : db.staff.find(s => s.id === staffId);
+        const nowIso = new Date().toISOString();
+
+        const rec = {
+          id: uid('OFF'),
+          date,
+          staffId,
+          staffName: staffId === 'ALL' ? 'All Staff' : (stf?.name || 'Staff'),
+          reason,
+          createdBy: currentUser?.name || 'Admin',
+          timestamp: nowIso,
+          updatedAt: nowIso
+        };
+        if (!Array.isArray(db.offDutyNotices)) db.offDutyNotices = [];
+        db.offDutyNotices.unshift(rec);
+        addLog('Attendance', 'OFF_DUTY_NOTICE', `Notified ${rec.staffName} off-duty on ${date}: ${reason}`, true);
+        closeModal();
+        showToast(`Off-duty notice sent to ${rec.staffName}!`, 'success');
+        renderApp();
+      });
+    }
+
+    function deleteOffDutyNotice(id) {
+      db.offDutyNotices = (db.offDutyNotices || []).filter(n => String(n.id) !== String(id));
+      recordDeletedId('offDutyNotices', id);
+      addLog('Attendance', 'OFF_DUTY_DELETE', `Deleted off-duty notice ${id}`, true);
+      showToast('Notice deleted.', 'info');
+      renderApp();
+    }
+
+    function approveWithdrawal(id) {
+      const idx = (db.withdrawalRequests || []).findIndex(r => String(r.id) === String(id));
+      if (idx === -1) return;
+      const req = db.withdrawalRequests[idx];
+      if (req.status !== 'Pending') return;
+      const nowIso = new Date().toISOString();
+      db.withdrawalRequests[idx] = {
+        ...req,
+        status: 'Approved',
+        processedBy: currentUser?.name || 'Admin',
+        processedAt: nowIso,
+        updatedAt: nowIso
+      };
 
       db.bonusValeHistory.unshift({
         id: uid('BVH'),
@@ -1368,20 +1639,25 @@
     }
 
     function rejectWithdrawal(id) {
-      const req = (db.withdrawalRequests || []).find(r => r.id === id);
-      if (!req || req.status !== 'Pending') return;
+      const idx = (db.withdrawalRequests || []).findIndex(r => String(r.id) === String(id));
+      if (idx === -1) return;
+      const req = db.withdrawalRequests[idx];
+      if (req.status !== 'Pending') return;
       const nowIso = new Date().toISOString();
-      req.status = 'Rejected';
-      req.processedBy = currentUser?.name || 'Admin';
-      req.processedAt = nowIso;
-      req.updatedAt = nowIso;
+      db.withdrawalRequests[idx] = {
+        ...req,
+        status: 'Rejected',
+        processedBy: currentUser?.name || 'Admin',
+        processedAt: nowIso,
+        updatedAt: nowIso
+      };
       addLog('Cash Advance', 'REJECT', `Rejected ${req.staffName}'s cash advance request of ${formatPHP(req.amount)}`, true);
       showToast(`Rejected request from ${req.staffName}.`, 'info');
       renderApp();
     }
 
     function deleteWithdrawal(id) {
-      db.withdrawalRequests = (db.withdrawalRequests || []).filter(r => r.id !== id);
+      db.withdrawalRequests = (db.withdrawalRequests || []).filter(r => String(r.id) !== String(id));
       recordDeletedId('withdrawalRequests', id);
       addLog('Cash Advance', 'DELETE', `Deleted cash advance request ${id}`, true);
       showToast('Request deleted.', 'info');
@@ -2060,15 +2336,21 @@
       });
       const wdList = db.withdrawalRequests || [];
       const pendingWd = wdList.filter(r => r.status === 'Pending').length;
+      const absList = db.absentRequests || [];
+      const pendingAbs = absList.filter(r => r.status === 'Pending').length;
+      const offList = db.offDutyNotices || [];
 
       container.innerHTML = `
         <div class="space-y-6">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 class="text-2xl font-extrabold text-slate-900">Staff &amp; Payroll</h2>
-              <p class="text-sm text-slate-500">₱300/day rate, attendance check-in times, Cash Advance requests, Bonus &amp; Vale history.</p>
+              <p class="text-sm text-slate-500">₱300/day rate, attendance check-in times, Absent approvals, Off-Duty notices, Cash Advance &amp; Bonus/Vale.</p>
             </div>
             <div class="flex flex-wrap gap-2">
+              <button onclick="openOffDutyNoticeModal()" class="px-3.5 py-2 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-sm font-bold flex items-center gap-1.5">
+                <i data-lucide="bell-ring" class="w-4 h-4"></i> Notify Off-Duty
+              </button>
               <button onclick="openStaffModal()" class="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-1.5">
                 <i data-lucide="user-plus" class="w-4 h-4"></i> Add Staff
               </button>
@@ -2080,6 +2362,98 @@
               </button>
             </div>
           </div>
+
+          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center">
+                  <i data-lucide="calendar-x" class="w-5 h-5"></i>
+                </div>
+                <div>
+                  <h3 class="font-bold text-slate-800 flex items-center gap-2">
+                    Absent / Leave Requests (Approval Required)
+                    ${pendingAbs > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-500 text-white">${pendingAbs} Pending</span>` : ''}
+                  </h3>
+                  <p class="text-xs text-slate-500">Approving automatically marks the staff as <strong>Absent</strong> for that date.</p>
+                </div>
+              </div>
+            </div>
+            <div class="overflow-x-auto max-h-72 overflow-y-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0 border-b border-slate-100">
+                  <tr>
+                    <th class="text-left px-4 py-2.5">Date</th>
+                    <th class="text-left px-4 py-2.5">Staff Name</th>
+                    <th class="text-left px-4 py-2.5">Valid Reason</th>
+                    <th class="text-center px-4 py-2.5">Status</th>
+                    <th class="text-right px-4 py-2.5">Actions</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${absList.length === 0 ? '<tr><td colspan="5" class="px-4 py-6 text-center text-slate-400 text-xs">No absent requests yet.</td></tr>' : absList.map(r => `
+                    <tr>
+                      <td class="px-4 py-2.5 whitespace-nowrap font-semibold">${escapeHtml(r.date)}</td>
+                      <td class="px-4 py-2.5 font-bold">${escapeHtml(r.staffName)}</td>
+                      <td class="px-4 py-2.5 text-xs text-slate-700">${escapeHtml(r.reason || '-')}</td>
+                      <td class="px-4 py-2.5 text-center">
+                        <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}">
+                          ${escapeHtml(r.status)}
+                        </span>
+                      </td>
+                      <td class="px-4 py-2.5 text-right whitespace-nowrap">
+                        ${r.status === 'Pending' ? `
+                          <button onclick="approveAbsentRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold mr-1">Approve</button>
+                          <button onclick="rejectAbsentRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold mr-1">Reject</button>
+                        ` : ''}
+                        <button onclick="deleteAbsentRequest('${r.id}')" class="p-1.5 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center">
+                  <i data-lucide="bell-ring" class="w-5 h-5"></i>
+                </div>
+                <div>
+                  <h3 class="font-bold text-slate-800">Off-Duty / No Duty Notices</h3>
+                  <p class="text-xs text-slate-500">Advance notices sent to staff when there is no duty.</p>
+                </div>
+              </div>
+              <button onclick="openOffDutyNoticeModal()" class="px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-bold hover:bg-indigo-100">
+                + Send Notice
+              </button>
+            </div>
+            <div class="overflow-x-auto max-h-56 overflow-y-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0 border-b border-slate-100">
+                  <tr>
+                    <th class="text-left px-4 py-2.5">Date</th>
+                    <th class="text-left px-4 py-2.5">Target</th>
+                    <th class="text-left px-4 py-2.5">Notice / Reason</th>
+                    <th class="text-right px-4 py-2.5">Action</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${offList.length === 0 ? '<tr><td colspan="4" class="px-4 py-6 text-center text-slate-400 text-xs">No off-duty notices sent yet.</td></tr>' : offList.map(n => `
+                    <tr>
+                      <td class="px-4 py-2.5 whitespace-nowrap font-semibold">${escapeHtml(n.date)}</td>
+                      <td class="px-4 py-2.5 font-bold">${escapeHtml(n.staffName)}</td>
+                      <td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(n.reason || '-')}</td>
+                      <td class="px-4 py-2.5 text-right">
+                        <button onclick="deleteOffDutyNotice('${n.id}')" class="p-1.5 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </section>
 
           <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
