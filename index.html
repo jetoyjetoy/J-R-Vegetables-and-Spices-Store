@@ -1,3 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <!-- ... keep all your existing <head> code ... -->
+</head>
+<body>
+  <!-- ... keep all your existing <body> HTML ... -->
+
+  <script>
+    // ... keep everything above updateSyncStatusUI (STORE_KEY, DEFAULT_ITEMS, loadDB, etc.) ...
+
+    // =========================================================
+    // START REPLACING HERE (Auto-Sync Queue + Retry + Auto-Pull)
+    // =========================================================
     let pendingCloudDirty = false;
     let autoPullTimer = null;
     let isSyncingNow = false;
@@ -42,7 +56,6 @@
           data: db
         });
 
-        // sendBeacon is best when tab is closing/hiding; fetch no-cors works for GAS web apps
         if (reason === 'unload' && navigator.sendBeacon) {
           navigator.sendBeacon(url, new Blob([payload], { type: 'text/plain;charset=UTF-8' }));
         } else {
@@ -83,7 +96,6 @@
       autoSyncTimer = setTimeout(() => {
         pushToCloudNow('movement').then(ok => {
           if (!ok && navigator.onLine && pendingCloudDirty) {
-            // Retry once after 5s if GAS was cold-starting
             setTimeout(() => { if (pendingCloudDirty) pushToCloudNow('retry'); }, 5000);
           }
         });
@@ -102,7 +114,6 @@
     async function backgroundPullCheck() {
       const url = (db?.settings?.cloudSyncUrl || '').trim();
       if (!url || !navigator.onLine || isSyncingNow || pendingCloudDirty) return;
-      // Avoid overwriting edits made in the last 10 seconds
       if (Date.now() - lastLocalMutationAt < 10000) return;
 
       try {
@@ -130,9 +141,7 @@
             else if (currentUser) renderActiveTab();
           }
         }
-      } catch (_) {
-        // Silent background poll failure
-      }
+      } catch (_) {}
     }
 
     function startAutoSyncListeners() {
@@ -200,3 +209,16 @@
         showToast('Cloud pull failed. Check URL or GAS deployment.', 'error');
       }
     }
+    // =========================================================
+    // END REPLACING HERE
+    // =========================================================
+
+    // ... keep all your tabs/modals code in between ...
+
+    // Boot Application (sa pinaka-dulo ng <script>)
+    loadDB();
+    startAutoSyncListeners(); // <-- idugang ni nga line
+    renderLogin();
+  </script>
+</body>
+</html>
