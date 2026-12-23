@@ -56,15 +56,6 @@
     ];
     const DENOMINATIONS = [1000, 500, 200, 100, 50, 20, 10, 5, 1, 0.25];
 
-    function normalizeCloudUrl(rawUrl) {
-      let u = String(rawUrl || '').trim();
-      if (!u) return '';
-      if (/^https?:\/\//i.test(u)) {
-        u = u.replace(/^http:\/\//i, 'https://').replace(/^https:\/\//i, 'https://');
-      }
-      return u;
-    }
-
     function todayStr() {
       const d = new Date();
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -311,7 +302,7 @@
           logs: Array.isArray(del.logs) ? del.logs : []
         },
         settings: {
-          cloudSyncUrl: normalizeCloudUrl(safeData.settings?.cloudSyncUrl || ''),
+          cloudSyncUrl: safeData.settings?.cloudSyncUrl || '',
           lastSync: safeData.settings?.lastSync || null,
           autoSync: safeData.settings?.autoSync !== undefined ? Boolean(safeData.settings.autoSync) : true,
           presentCutoffTime: safeData.settings?.presentCutoffTime || '08:30'
@@ -358,7 +349,7 @@
         deletedIds: loc.deletedIds,
         settings: {
           ...rem.settings,
-          cloudSyncUrl: normalizeCloudUrl(preserveUrl),
+          cloudSyncUrl: preserveUrl,
           autoSync: preserveAutoSync,
           lastSync: lastSyncIso || rem.settings.lastSync || loc.settings.lastSync
         }
@@ -397,28 +388,31 @@
     }
 
     async function pushToCloudNow(reason = 'manual') {
-      const url = normalizeCloudUrl(db?.settings?.cloudSyncUrl || '');
+      const url = (db?.settings?.cloudSyncUrl || '').trim();
       if (!url || !navigator.onLine) {
         pendingCloudDirty = true;
         updateSyncStatusUI('offline');
         return false;
       }
-      if (isSyncingNow) return false;
+      if (isSyncingNow) {
+        pendingCloudDirty = true;
+        return false;
+      }
       isSyncingNow = true;
       updateSyncStatusUI('syncing');
 
+      const sentDeleted = JSON.parse(JSON.stringify(normalizeSchema(db).deletedIds));
+
       try {
         const updatedAt = new Date().toISOString();
-        const snapshotDeleted = normalizeSchema(db).deletedIds;
         const payload = {
           reason,
           updatedAt,
           data: {
             ...db,
-            deletedIds: snapshotDeleted,
+            deletedIds: sentDeleted,
             settings: {
               ...(db.settings || {}),
-              cloudSyncUrl: url,
               lastSync: updatedAt
             }
           }
@@ -433,6 +427,10 @@
         let json = null;
         try { json = await res.json(); } catch (_) {}
 
+        if (json && json.ok === false) {
+          throw new Error(json.error || 'GAS POST error');
+        }
+
         if (json && json.skipped && json.reason === 'stale_snapshot') {
           pendingCloudDirty = false;
           updateSyncStatusUI('synced');
@@ -441,8 +439,12 @@
 
         if (!res.ok && !json) throw new Error(`HTTP ${res.status}`);
 
+        Object.keys(emptyDeletedIds()).forEach(k => {
+          const sentSet = new Set(sentDeleted[k] || []);
+          db.deletedIds[k] = (db.deletedIds[k] || []).filter(id => !sentSet.has(id));
+        });
+
         pendingCloudDirty = false;
-        db.deletedIds = emptyDeletedIds();
         db.settings.lastSync = json?.updatedAt || updatedAt;
         localStorage.setItem(STORE_KEY, JSON.stringify(db));
         updateSyncStatusUI('synced');
@@ -492,17 +494,17 @@
       }
     }
 
-    function saveDB(skipAutoSync = false) {
+    function saveDB(skipAutoSync = false, immediateSync = false) {
       try {
         localStorage.setItem(STORE_KEY, JSON.stringify(db));
-        if (!skipAutoSync) scheduleAutoSync(false);
+        if (!skipAutoSync) scheduleAutoSync(immediateSync);
       } catch (err) {
         showToast('Storage quota warning! Please export a JSON backup.', 'error');
       }
     }
 
     async function backgroundPullCheck() {
-      const url = normalizeCloudUrl(db?.settings?.cloudSyncUrl || '');
+      const url = (db?.settings?.cloudSyncUrl || '').trim();
       if (!url || !navigator.onLine || isSyncingNow || pendingCloudDirty) return;
       if (Date.now() - (lastLocalMutationAt || 0) < 30000) return;
 
@@ -556,7 +558,7 @@
       autoPullTimer = setInterval(backgroundPullCheck, 25000);
     }
 
-    function addLog(module, action, details) {
+    function addLog(module, action, details, immediateSync = false) {
       db.logs.unshift({
         id: uid('LOG'),
         timestamp: new Date().toISOString(),
@@ -566,7 +568,7 @@
         details
       });
       if (db.logs.length > 500) db.logs.pop();
-      saveDB();
+      saveDB(false, immediateSync);
     }
 
     function showToast(message, type = 'success') {
@@ -1182,8 +1184,7 @@
         timestamp: now.toISOString(),
         updatedBy: currentUser.name
       });
-      addLog('Attendance', 'STAFF_TIME_IN', `${currentUser.name} timed in at ${timeIn12} → auto-marked ${status} on ${today}`);
-      saveDB();
+      addLog('Attendance', 'STAFF_TIME_IN', `${currentUser.name} timed in at ${timeIn12} → auto-marked ${status} on ${today}`, true);
       showToast(`Timed in at ${timeIn12} — Marked as ${status}!`, status === 'Present' ? 'success' : 'warning');
       renderStaffDashboard();
     }
@@ -1500,8 +1501,7 @@
       if (!target) return;
       db.shipments = db.shipments.filter(s => s.id !== id);
       recordDeletedId('shipments', id);
-      addLog('Shipments', 'DELETE', `Deleted shipment: ${target.ref || target.id} (${target.date})`);
-      saveDB();
+      addLog('Shipments', 'DELETE', `Deleted shipment: ${target.ref || target.id} (${target.date})`, true);
       showToast('Shipment deleted.', 'info');
       renderActiveTab();
     }
@@ -1665,8 +1665,7 @@
     function deleteStock(id) {
       db.stockMovements = db.stockMovements.filter(m => m.id !== id);
       recordDeletedId('stockMovements', id);
-      addLog('Stock', 'DELETE', `Deleted stock movement ${id}`);
-      saveDB();
+      addLog('Stock', 'DELETE', `Deleted stock movement ${id}`, true);
       showToast('Stock movement deleted.', 'info');
       renderActiveTab();
     }
@@ -1825,8 +1824,7 @@
     function deleteCashAudit(id) {
       db.cashAudits = db.cashAudits.filter(a => a.id !== id);
       recordDeletedId('cashAudits', id);
-      addLog('Cash Audit', 'DELETE', `Deleted cash audit ${id}`);
-      saveDB();
+      addLog('Cash Audit', 'DELETE', `Deleted cash audit ${id}`, true);
       showToast('Audit deleted.', 'info');
       renderActiveTab();
     }
@@ -2308,8 +2306,7 @@
       if (!target) return;
       db.staff = db.staff.filter(s => s.id !== id);
       db.users = db.users.filter(u => u.staffId !== id);
-      addLog('Staff', 'DELETE', `Removed staff ${target.name}`);
-      saveDB();
+      addLog('Staff', 'DELETE', `Removed staff ${target.name}`, true);
       showToast('Staff removed.', 'info');
       renderActiveTab();
     }
@@ -2394,8 +2391,7 @@
       if (!target) return;
       db.bonusValeHistory = db.bonusValeHistory.filter(h => h.id !== id);
       recordDeletedId('bonusValeHistory', id);
-      addLog('Payroll', `DELETE_${target.type.toUpperCase()}`, `Deleted ${target.staffName} ${target.type} ${formatPHP(target.amount)}`);
-      saveDB();
+      addLog('Payroll', `DELETE_${target.type.toUpperCase()}`, `Deleted ${target.staffName} ${target.type} ${formatPHP(target.amount)}`, true);
       showToast('Entry deleted.', 'info');
       renderActiveTab();
     }
@@ -2560,8 +2556,7 @@
               </div>
               <p class="text-xs text-slate-500">Paste your Google Apps Script Web App URL to auto-sync every movement or manually Push/Pull.</p>
               <input id="cloud-url" type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHtml(db.settings?.cloudSyncUrl || '')}"
-                oninput="db.settings.cloudSyncUrl = normalizeCloudUrl(this.value); saveDB(true); updateSyncStatusUI(db.settings.cloudSyncUrl ? 'idle' : 'offline');"
-                onchange="this.value = normalizeCloudUrl(this.value); db.settings.cloudSyncUrl = this.value; saveDB(true);"
+                oninput="db.settings.cloudSyncUrl = this.value.trim(); saveDB(true); updateSyncStatusUI(db.settings.cloudSyncUrl ? 'idle' : 'offline');"
                 class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-medium" />
               <label class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 cursor-pointer">
                 <div>
@@ -2649,10 +2644,9 @@
         return;
       }
       const urlInput = document.getElementById('cloud-url');
-      const url = normalizeCloudUrl(urlInput ? urlInput.value : (db.settings?.cloudSyncUrl || ''));
-      if (urlInput) urlInput.value = url;
-      if (!url || !/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/i.test(url)) {
-        showToast('Please enter a valid Google Apps Script /exec Web App URL.', 'warning');
+      const url = urlInput ? urlInput.value.trim() : (db.settings?.cloudSyncUrl || '').trim();
+      if (!url) {
+        showToast('Please enter a Google Apps Script Web App URL.', 'warning');
         return;
       }
       db.settings.cloudSyncUrl = url;
