@@ -56,6 +56,15 @@
     ];
     const DENOMINATIONS = [1000, 500, 200, 100, 50, 20, 10, 5, 1, 0.25];
 
+    function normalizeCloudUrl(rawUrl) {
+      let u = String(rawUrl || '').trim();
+      if (!u) return '';
+      if (/^https?:\/\//i.test(u)) {
+        u = u.replace(/^http:\/\//i, 'https://').replace(/^https:\/\//i, 'https://');
+      }
+      return u;
+    }
+
     function todayStr() {
       const d = new Date();
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -302,7 +311,7 @@
           logs: Array.isArray(del.logs) ? del.logs : []
         },
         settings: {
-          cloudSyncUrl: safeData.settings?.cloudSyncUrl || '',
+          cloudSyncUrl: normalizeCloudUrl(safeData.settings?.cloudSyncUrl || ''),
           lastSync: safeData.settings?.lastSync || null,
           autoSync: safeData.settings?.autoSync !== undefined ? Boolean(safeData.settings.autoSync) : true,
           presentCutoffTime: safeData.settings?.presentCutoffTime || '08:30'
@@ -349,7 +358,7 @@
         deletedIds: loc.deletedIds,
         settings: {
           ...rem.settings,
-          cloudSyncUrl: preserveUrl,
+          cloudSyncUrl: normalizeCloudUrl(preserveUrl),
           autoSync: preserveAutoSync,
           lastSync: lastSyncIso || rem.settings.lastSync || loc.settings.lastSync
         }
@@ -388,7 +397,7 @@
     }
 
     async function pushToCloudNow(reason = 'manual') {
-      const url = (db?.settings?.cloudSyncUrl || '').trim();
+      const url = normalizeCloudUrl(db?.settings?.cloudSyncUrl || '');
       if (!url || !navigator.onLine) {
         pendingCloudDirty = true;
         updateSyncStatusUI('offline');
@@ -409,6 +418,7 @@
             deletedIds: snapshotDeleted,
             settings: {
               ...(db.settings || {}),
+              cloudSyncUrl: url,
               lastSync: updatedAt
             }
           }
@@ -492,7 +502,7 @@
     }
 
     async function backgroundPullCheck() {
-      const url = (db?.settings?.cloudSyncUrl || '').trim();
+      const url = normalizeCloudUrl(db?.settings?.cloudSyncUrl || '');
       if (!url || !navigator.onLine || isSyncingNow || pendingCloudDirty) return;
       if (Date.now() - (lastLocalMutationAt || 0) < 30000) return;
 
@@ -2550,7 +2560,8 @@
               </div>
               <p class="text-xs text-slate-500">Paste your Google Apps Script Web App URL to auto-sync every movement or manually Push/Pull.</p>
               <input id="cloud-url" type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHtml(db.settings?.cloudSyncUrl || '')}"
-                oninput="db.settings.cloudSyncUrl = this.value.trim(); saveDB(true); updateSyncStatusUI(db.settings.cloudSyncUrl ? 'idle' : 'offline');"
+                oninput="db.settings.cloudSyncUrl = normalizeCloudUrl(this.value); saveDB(true); updateSyncStatusUI(db.settings.cloudSyncUrl ? 'idle' : 'offline');"
+                onchange="this.value = normalizeCloudUrl(this.value); db.settings.cloudSyncUrl = this.value; saveDB(true);"
                 class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-medium" />
               <label class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 cursor-pointer">
                 <div>
@@ -2638,9 +2649,10 @@
         return;
       }
       const urlInput = document.getElementById('cloud-url');
-      const url = urlInput ? urlInput.value.trim() : (db.settings?.cloudSyncUrl || '').trim();
-      if (!url) {
-        showToast('Please enter a Google Apps Script Web App URL.', 'warning');
+      const url = normalizeCloudUrl(urlInput ? urlInput.value : (db.settings?.cloudSyncUrl || ''));
+      if (urlInput) urlInput.value = url;
+      if (!url || !/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/i.test(url)) {
+        showToast('Please enter a valid Google Apps Script /exec Web App URL.', 'warning');
         return;
       }
       db.settings.cloudSyncUrl = url;
