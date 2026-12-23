@@ -132,6 +132,16 @@
       };
     }
 
+    function emptyDeletedIds() {
+      return {
+        shipments: [],
+        stockMovements: [],
+        cashAudits: [],
+        bonusValeHistory: [],
+        logs: []
+      };
+    }
+
     function getInitialData() {
       const staff = [
         { id: 'STF-1', name: 'Lendel', rate: 300, active: true, username: 'lendel' },
@@ -238,6 +248,7 @@
         attendance,
         bonusValeHistory,
         logs,
+        deletedIds: emptyDeletedIds(),
         settings: {
           cloudSyncUrl: '',
           lastSync: null,
@@ -271,6 +282,7 @@
     function normalizeSchema(data) {
       const base = getInitialData();
       const safeData = data && typeof data === 'object' ? data : {};
+      const del = safeData.deletedIds && typeof safeData.deletedIds === 'object' ? safeData.deletedIds : {};
       return {
         ...base,
         ...safeData,
@@ -282,6 +294,13 @@
         attendance: safeData.attendance && typeof safeData.attendance === 'object' ? safeData.attendance : {},
         bonusValeHistory: Array.isArray(safeData.bonusValeHistory) ? safeData.bonusValeHistory : [],
         logs: Array.isArray(safeData.logs) ? safeData.logs : [],
+        deletedIds: {
+          shipments: Array.isArray(del.shipments) ? del.shipments : [],
+          stockMovements: Array.isArray(del.stockMovements) ? del.stockMovements : [],
+          cashAudits: Array.isArray(del.cashAudits) ? del.cashAudits : [],
+          bonusValeHistory: Array.isArray(del.bonusValeHistory) ? del.bonusValeHistory : [],
+          logs: Array.isArray(del.logs) ? del.logs : []
+        },
         settings: {
           cloudSyncUrl: safeData.settings?.cloudSyncUrl || '',
           lastSync: safeData.settings?.lastSync || null,
@@ -289,6 +308,67 @@
           presentCutoffTime: safeData.settings?.presentCutoffTime || '08:30'
         }
       };
+    }
+
+    function recordDeletedId(collectionKey, id) {
+      if (!id) return;
+      if (!db.deletedIds) db.deletedIds = emptyDeletedIds();
+      const cur = Array.isArray(db.deletedIds[collectionKey]) ? db.deletedIds[collectionKey] : [];
+      db.deletedIds[collectionKey] = Array.from(new Set([...cur, id]));
+    }
+
+    function mergeArrayById(localArr, remoteArr, deletedSet) {
+      const map = new Map();
+      (Array.isArray(remoteArr) ? remoteArr : []).forEach(x => { if (x && x.id) map.set(x.id, x); });
+      (Array.isArray(localArr) ? localArr : []).forEach(x => { if (x && x.id) map.set(x.id, x); });
+      (deletedSet || new Set()).forEach(id => map.delete(id));
+      return Array.from(map.values());
+    }
+
+    function mergeClientWithRemote(localData, remoteData, preserveUrl, preserveAutoSync, lastSyncIso) {
+      const loc = normalizeSchema(localData);
+      const rem = normalizeSchema(remoteData);
+      const delSets = {
+        shipments: new Set(loc.deletedIds.shipments),
+        stockMovements: new Set(loc.deletedIds.stockMovements),
+        cashAudits: new Set(loc.deletedIds.cashAudits),
+        bonusValeHistory: new Set(loc.deletedIds.bonusValeHistory),
+        logs: new Set(loc.deletedIds.logs)
+      };
+
+      const merged = {
+        ...rem,
+        storeName: loc.storeName || rem.storeName,
+        staff: rem.staff.length >= loc.staff.length ? rem.staff : loc.staff,
+        users: rem.users.length >= loc.users.length ? rem.users : loc.users,
+        shipments: mergeArrayById(loc.shipments, rem.shipments, delSets.shipments),
+        stockMovements: mergeArrayById(loc.stockMovements, rem.stockMovements, delSets.stockMovements),
+        cashAudits: mergeArrayById(loc.cashAudits, rem.cashAudits, delSets.cashAudits),
+        bonusValeHistory: mergeArrayById(loc.bonusValeHistory, rem.bonusValeHistory, delSets.bonusValeHistory),
+        logs: mergeArrayById(loc.logs, rem.logs, delSets.logs).slice(0, 500),
+        deletedIds: loc.deletedIds,
+        settings: {
+          ...rem.settings,
+          cloudSyncUrl: preserveUrl,
+          autoSync: preserveAutoSync,
+          lastSync: lastSyncIso || rem.settings.lastSync || loc.settings.lastSync
+        }
+      };
+
+      const att = { ...(rem.attendance || {}) };
+      Object.keys(loc.attendance || {}).forEach(dt => {
+        const dayRem = { ...(att[dt] || {}) };
+        const dayLoc = loc.attendance[dt] || {};
+        Object.keys(dayLoc).forEach(stfId => {
+          const prev = dayRem[stfId] || {};
+          const next = dayLoc[stfId] || {};
+          dayRem[stfId] = { ...prev, ...next, timeIn: next.timeIn || prev.timeIn || '' };
+        });
+        att[dt] = dayRem;
+      });
+      merged.attendance = att;
+
+      return merged;
     }
 
     function updateSyncStatusUI(state) {
@@ -320,11 +400,13 @@
 
       try {
         const updatedAt = new Date().toISOString();
+        const snapshotDeleted = normalizeSchema(db).deletedIds;
         const payload = {
           reason,
           updatedAt,
           data: {
             ...db,
+            deletedIds: snapshotDeleted,
             settings: {
               ...(db.settings || {}),
               lastSync: updatedAt
@@ -350,6 +432,7 @@
         if (!res.ok && !json) throw new Error(`HTTP ${res.status}`);
 
         pendingCloudDirty = false;
+        db.deletedIds = emptyDeletedIds();
         db.settings.lastSync = json?.updatedAt || updatedAt;
         localStorage.setItem(STORE_KEY, JSON.stringify(db));
         updateSyncStatusUI('synced');
@@ -432,15 +515,9 @@
 
           const prevUrl = db.settings.cloudSyncUrl;
           const prevAuto = db.settings.autoSync;
-          const nextDb = normalizeSchema(remote);
-          nextDb.settings = {
-            ...nextDb.settings,
-            cloudSyncUrl: prevUrl,
-            autoSync: prevAuto,
-            lastSync: raw?.updatedAt || new Date().toISOString()
-          };
+          const syncIso = raw?.updatedAt || new Date().toISOString();
+          db = mergeClientWithRemote(db, remote, prevUrl, prevAuto, syncIso);
 
-          db = nextDb;
           localStorage.setItem(STORE_KEY, JSON.stringify(db));
           updateSyncStatusUI('synced');
 
@@ -1412,6 +1489,7 @@
       const target = db.shipments.find(s => s.id === id);
       if (!target) return;
       db.shipments = db.shipments.filter(s => s.id !== id);
+      recordDeletedId('shipments', id);
       addLog('Shipments', 'DELETE', `Deleted shipment: ${target.ref || target.id} (${target.date})`);
       saveDB();
       showToast('Shipment deleted.', 'info');
@@ -1576,6 +1654,7 @@
 
     function deleteStock(id) {
       db.stockMovements = db.stockMovements.filter(m => m.id !== id);
+      recordDeletedId('stockMovements', id);
       addLog('Stock', 'DELETE', `Deleted stock movement ${id}`);
       saveDB();
       showToast('Stock movement deleted.', 'info');
@@ -1735,6 +1814,7 @@
 
     function deleteCashAudit(id) {
       db.cashAudits = db.cashAudits.filter(a => a.id !== id);
+      recordDeletedId('cashAudits', id);
       addLog('Cash Audit', 'DELETE', `Deleted cash audit ${id}`);
       saveDB();
       showToast('Audit deleted.', 'info');
@@ -2303,6 +2383,7 @@
       const target = db.bonusValeHistory.find(h => h.id === id);
       if (!target) return;
       db.bonusValeHistory = db.bonusValeHistory.filter(h => h.id !== id);
+      recordDeletedId('bonusValeHistory', id);
       addLog('Payroll', `DELETE_${target.type.toUpperCase()}`, `Deleted ${target.staffName} ${target.type} ${formatPHP(target.amount)}`);
       saveDB();
       showToast('Entry deleted.', 'info');
@@ -2583,15 +2664,12 @@
         const data = raw?.data && Array.isArray(raw.data.staff) ? raw.data : raw;
         if (data && Array.isArray(data.staff) && Array.isArray(data.users)) {
           const prevAuto = db.settings.autoSync;
-          db = normalizeSchema(data);
-          db.settings.cloudSyncUrl = url;
-          db.settings.autoSync = prevAuto;
-          db.settings.lastSync = raw?.updatedAt || new Date().toISOString();
-          pendingCloudDirty = false;
-          addLog('Cloud Sync', 'PULL', 'Pulled store data from Cloud Sync URL.');
-          saveDB(true);
-          updateSyncStatusUI('synced');
-          showToast('Synced latest data from Cloud!', 'success');
+          const syncIso = raw?.updatedAt || new Date().toISOString();
+          db = mergeClientWithRemote(db, data, url, prevAuto, syncIso);
+          addLog('Cloud Sync', 'PULL', 'Pulled and merged store data from Cloud Sync URL.');
+          saveDB(pendingCloudDirty);
+          updateSyncStatusUI(pendingCloudDirty ? 'idle' : 'synced');
+          showToast('Synced & merged latest data from Cloud!', 'success');
           if (currentUser?.role === 'staff') renderStaffDashboard();
           else renderActiveTab();
         } else {
