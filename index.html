@@ -134,6 +134,8 @@
 
     function emptyDeletedIds() {
       return {
+        staff: [],
+        users: [],
         shipments: [],
         stockMovements: [],
         cashAudits: [],
@@ -295,6 +297,8 @@
         bonusValeHistory: Array.isArray(safeData.bonusValeHistory) ? safeData.bonusValeHistory : [],
         logs: Array.isArray(safeData.logs) ? safeData.logs : [],
         deletedIds: {
+          staff: Array.isArray(del.staff) ? del.staff.map(String) : [],
+          users: Array.isArray(del.users) ? del.users.map(String) : [],
           shipments: Array.isArray(del.shipments) ? del.shipments.map(String) : [],
           stockMovements: Array.isArray(del.stockMovements) ? del.stockMovements.map(String) : [],
           cashAudits: Array.isArray(del.cashAudits) ? del.cashAudits.map(String) : [],
@@ -338,6 +342,8 @@
       });
 
       const delSets = {
+        staff: new Set(mergedDel.staff),
+        users: new Set(mergedDel.users),
         shipments: new Set(mergedDel.shipments),
         stockMovements: new Set(mergedDel.stockMovements),
         cashAudits: new Set(mergedDel.cashAudits),
@@ -348,8 +354,8 @@
       const merged = {
         ...rem,
         storeName: loc.storeName || rem.storeName,
-        staff: rem.staff.length >= loc.staff.length ? rem.staff : loc.staff,
-        users: rem.users.length >= loc.users.length ? rem.users : loc.users,
+        staff: mergeArrayById(loc.staff, rem.staff, delSets.staff),
+        users: mergeArrayById(loc.users, rem.users, delSets.users),
         shipments: mergeArrayById(loc.shipments, rem.shipments, delSets.shipments),
         stockMovements: mergeArrayById(loc.stockMovements, rem.stockMovements, delSets.stockMovements),
         cashAudits: mergeArrayById(loc.cashAudits, rem.cashAudits, delSets.cashAudits),
@@ -448,7 +454,6 @@
 
         if (!res.ok && !json) throw new Error(`HTTP ${res.status}`);
 
-        // Keep server tombstones so deleted entries never come back on pull/reload
         if (json && json.deletedIds && typeof json.deletedIds === 'object') {
           const mergedDel = emptyDeletedIds();
           Object.keys(mergedDel).forEach(k => {
@@ -2320,8 +2325,11 @@
     function deleteStaff(id) {
       const target = db.staff.find(s => s.id === id);
       if (!target) return;
+      const linkedUsers = db.users.filter(u => u.staffId === id);
       db.staff = db.staff.filter(s => s.id !== id);
       db.users = db.users.filter(u => u.staffId !== id);
+      recordDeletedId('staff', id);
+      linkedUsers.forEach(u => recordDeletedId('users', u.id));
       addLog('Staff', 'DELETE', `Removed staff ${target.name}`, true);
       showToast('Staff removed.', 'info');
       renderActiveTab();
@@ -2573,6 +2581,7 @@
               <p class="text-xs text-slate-500">Paste your Google Apps Script Web App URL to auto-sync every movement or manually Push/Pull.</p>
               <input id="cloud-url" type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHtml(db.settings?.cloudSyncUrl || '')}"
                 oninput="db.settings.cloudSyncUrl = this.value.trim(); saveDB(true); updateSyncStatusUI(db.settings.cloudSyncUrl ? 'idle' : 'offline');"
+                onchange="if(this.value.trim() && pendingCloudDirty && db.settings.autoSync !== false) scheduleAutoSync();"
                 class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-medium" />
               <label class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 cursor-pointer">
                 <div>
@@ -2649,6 +2658,8 @@
           renderActiveTab();
         } catch (err) {
           showToast('Failed to parse JSON backup file.', 'error');
+        } finally {
+          event.target.value = '';
         }
       };
       reader.readAsText(file);
@@ -2689,8 +2700,13 @@
           const syncIso = raw?.updatedAt || new Date().toISOString();
           db = mergeClientWithRemote(db, data, url, prevAuto, syncIso, raw?.deletedIds);
           addLog('Cloud Sync', 'PULL', 'Pulled and merged store data from Cloud Sync URL.');
-          saveDB(pendingCloudDirty);
-          updateSyncStatusUI(pendingCloudDirty ? 'idle' : 'synced');
+          if (pendingCloudDirty) {
+            saveDB(true);
+            updateSyncStatusUI('idle');
+          } else {
+            localStorage.setItem(STORE_KEY, JSON.stringify(db));
+            updateSyncStatusUI('synced');
+          }
           showToast('Synced & merged latest data from Cloud!', 'success');
           if (currentUser?.role === 'staff') renderStaffDashboard();
           else renderActiveTab();
