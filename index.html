@@ -156,7 +156,6 @@
     }
 
     function showBioLockOverlay(autoPrompt = false) {
-      if (!isBioLockEnabled()) return;
       const overlay = document.getElementById('bioLockOverlay');
       const statusEl = document.getElementById('bioLockStatus');
       if (!overlay) return;
@@ -225,7 +224,7 @@
 
         localStorage.setItem(BIO_CRED_KEY, bufferToBase64(credential.rawId));
         localStorage.setItem(BIO_ENABLED_KEY, 'true');
-        addLog('Security', 'BIOMETRIC_REGISTER', `Registered fingerprint lock for ${currentUser?.name || 'Admin'}`);
+        addLog('Security', 'BIOMETRIC_REGISTER', `Registered fingerprint lock for ${currentUser?.name || 'Admin'}`, true);
         showToast('Fingerprint registered on this device!', 'success');
         refreshBioOverlayUI();
         renderActiveTab();
@@ -263,7 +262,7 @@
 
     function removeBiometric() {
       localStorage.removeItem(BIO_CRED_KEY);
-      addLog('Security', 'BIOMETRIC_REMOVE', 'Removed registered fingerprint on this device');
+      addLog('Security', 'BIOMETRIC_REMOVE', 'Removed registered fingerprint on this device', true);
       showToast('Fingerprint removed from this device.', 'info');
       refreshBioOverlayUI();
       renderActiveTab();
@@ -515,11 +514,10 @@
           timestamp: `${dayMinus(1)}T18:00:00.000Z`, updatedAt: `${dayMinus(1)}T18:00:00.000Z`
         }
       ];
-      const attendance = {};
       return {
         storeName: 'J&R Vegetables and Spices Store',
         users, staff, shipments, stockMovements, cashAudits, daybookEntries,
-        attendance, bonusValeHistory: [], withdrawalRequests: [], absentRequests: [], offDutyNotices: [],
+        attendance: {}, bonusValeHistory: [], withdrawalRequests: [], absentRequests: [], offDutyNotices: [],
         logs: [{ id: 'LOG-1', timestamp: new Date().toISOString(), user: 'System', module: 'System', action: 'INIT', details: 'Initialized J&R system.' }],
         deletedIds: emptyDeletedIds(),
         settings: { cloudSyncUrl: '', lastSync: null, autoSync: true, presentCutoffTime: '08:30' }
@@ -774,47 +772,6 @@
         else { map[k].outBags += Number(m.bags || 0); map[k].outKg += Number(m.kg || 0); }
       });
       return Object.values(map).map(s => ({ ...s, remainingBags: s.inBags - s.outBags, remainingKg: s.inKg - s.outKg }));
-    }
-
-    function renderDenomGridHtml(prefix, denoms = {}) {
-      return `<div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5">${DENOMINATIONS.map(d => {
-        const cnt = Number(denoms[d] || 0);
-        return `<div class="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-1">
-          <div class="flex items-center justify-between"><span class="text-xs font-black">₱${d}</span><span id="${prefix}-sub-${d}" class="text-[10px] font-bold text-emerald-700">${formatPHP(d * cnt)}</span></div>
-          <input type="number" min="0" step="1" data-dbk-denom="${prefix}" data-denom="${d}" value="${cnt}" oninput="recalcDaybookForm('${prefix}')" class="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-sm font-bold text-center" />
-        </div>`;
-      }).join('')}</div>`;
-    }
-
-    function collectDenomObj(prefix) {
-      const obj = {}; let cashCounted = 0;
-      document.querySelectorAll(`[data-dbk-denom="${prefix}"]`).forEach(inp => {
-        const d = Number(inp.dataset.denom), cnt = Math.max(0, Math.floor(Number(inp.value || 0)));
-        obj[d] = cnt; cashCounted += d * cnt;
-      });
-      return { denominations: obj, cashCounted };
-    }
-
-    function recalcDaybookForm(prefix) {
-      const { cashCounted } = collectDenomObj(prefix);
-      document.querySelectorAll(`[data-dbk-denom="${prefix}"]`).forEach(inp => {
-        const d = Number(inp.dataset.denom), cnt = Math.max(0, Math.floor(Number(inp.value || 0)));
-        const el = document.getElementById(`${prefix}-sub-${d}`);
-        if (el) el.textContent = formatPHP(d * cnt);
-      });
-      const digital = Number(document.getElementById(`${prefix}-digital`)?.value || 0);
-      const expenses = Number(document.getElementById(`${prefix}-expenses`)?.value || 0);
-      const expected = Number(document.getElementById(`${prefix}-expected`)?.value || 0);
-      const totalCollected = cashCounted + digital;
-      const variance = (totalCollected + expenses) - expected;
-      const cashEl = document.getElementById(`${prefix}-cash-total`);
-      const colEl = document.getElementById(`${prefix}-total-collected`);
-      const varEl = document.getElementById(`${prefix}-variance`);
-      const stEl = document.getElementById(`${prefix}-status`);
-      if (cashEl) cashEl.textContent = formatPHP(cashCounted);
-      if (colEl) colEl.textContent = formatPHP(totalCollected);
-      if (varEl) varEl.textContent = (variance > 0 ? '+' : '') + formatPHP(variance);
-      if (stEl) stEl.textContent = variance < 0 ? 'SHORT' : variance > 0 ? 'OVER / SOBRA' : 'BALANCED';
     }
 
     function renderLogin() {
