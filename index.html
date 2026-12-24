@@ -152,6 +152,7 @@
         shipments: [],
         stockMovements: [],
         cashAudits: [],
+        daybookEntries: [],
         bonusValeHistory: [],
         withdrawalRequests: [],
         absentRequests: [],
@@ -231,6 +232,26 @@
         }
       ];
 
+      const daybookEntries = [
+        {
+          id: 'DBK-1',
+          date: dayMinus(1),
+          staffId: 'STF-1',
+          staffName: 'Lendel',
+          shift: 'Closing',
+          expectedCollection: 12500,
+          cashCounted: 12300,
+          digitalTotal: 500,
+          expenses: 300,
+          totalCollected: 12800,
+          variance: 0,
+          notes: 'Includes ₱300 unloading labor',
+          denominations: { 1000: 10, 500: 4, 200: 1, 100: 1 },
+          timestamp: `${dayMinus(1)}T18:00:00.000Z`,
+          updatedAt: `${dayMinus(1)}T18:00:00.000Z`
+        }
+      ];
+
       const attendance = {};
       [dayMinus(3), dayMinus(2), dayMinus(1)].forEach((dt, idx) => {
         attendance[dt] = {
@@ -267,6 +288,7 @@
         shipments,
         stockMovements,
         cashAudits,
+        daybookEntries,
         attendance,
         bonusValeHistory,
         withdrawalRequests,
@@ -294,6 +316,8 @@
     let payrollEnd = todayStr();
     let bvFilterStaff = 'ALL';
     let bvFilterType = 'ALL';
+    let daybookDateFilter = '';
+    let daybookStaffFilter = 'ALL';
     let logSearch = '';
     let logModuleFilter = 'ALL';
     let modalShipmentItems = [];
@@ -316,6 +340,7 @@
         shipments: Array.isArray(safeData.shipments) ? safeData.shipments : [],
         stockMovements: Array.isArray(safeData.stockMovements) ? safeData.stockMovements : [],
         cashAudits: Array.isArray(safeData.cashAudits) ? safeData.cashAudits : [],
+        daybookEntries: Array.isArray(safeData.daybookEntries) ? safeData.daybookEntries : [],
         attendance: safeData.attendance && typeof safeData.attendance === 'object' ? safeData.attendance : {},
         bonusValeHistory: Array.isArray(safeData.bonusValeHistory) ? safeData.bonusValeHistory : [],
         withdrawalRequests: Array.isArray(safeData.withdrawalRequests) ? safeData.withdrawalRequests : [],
@@ -328,6 +353,7 @@
           shipments: Array.isArray(del.shipments) ? del.shipments.map(String) : [],
           stockMovements: Array.isArray(del.stockMovements) ? del.stockMovements.map(String) : [],
           cashAudits: Array.isArray(del.cashAudits) ? del.cashAudits.map(String) : [],
+          daybookEntries: Array.isArray(del.daybookEntries) ? del.daybookEntries.map(String) : [],
           bonusValeHistory: Array.isArray(del.bonusValeHistory) ? del.bonusValeHistory.map(String) : [],
           withdrawalRequests: Array.isArray(del.withdrawalRequests) ? del.withdrawalRequests.map(String) : [],
           absentRequests: Array.isArray(del.absentRequests) ? del.absentRequests.map(String) : [],
@@ -429,6 +455,7 @@
         shipments: new Set(mergedDel.shipments),
         stockMovements: new Set(mergedDel.stockMovements),
         cashAudits: new Set(mergedDel.cashAudits),
+        daybookEntries: new Set(mergedDel.daybookEntries),
         bonusValeHistory: new Set(mergedDel.bonusValeHistory),
         withdrawalRequests: new Set(mergedDel.withdrawalRequests),
         absentRequests: new Set(mergedDel.absentRequests),
@@ -444,6 +471,7 @@
         shipments: mergeArrayById(loc.shipments, rem.shipments, delSets.shipments),
         stockMovements: mergeArrayById(loc.stockMovements, rem.stockMovements, delSets.stockMovements),
         cashAudits: mergeArrayById(loc.cashAudits, rem.cashAudits, delSets.cashAudits),
+        daybookEntries: mergeArrayByIdSmart(loc.daybookEntries, rem.daybookEntries, delSets.daybookEntries),
         bonusValeHistory: mergeArrayById(loc.bonusValeHistory, rem.bonusValeHistory, delSets.bonusValeHistory),
         withdrawalRequests: mergeArrayByIdSmart(loc.withdrawalRequests, rem.withdrawalRequests, delSets.withdrawalRequests),
         absentRequests: mergeArrayByIdSmart(loc.absentRequests, rem.absentRequests, delSets.absentRequests),
@@ -863,6 +891,395 @@
       return rows;
     }
 
+    function renderDenomGridHtml(prefix, denoms = {}) {
+      return `
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+          ${DENOMINATIONS.map(d => {
+            const cnt = Number(denoms[d] || 0);
+            const sub = d * cnt;
+            return `
+              <div class="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-1">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-black text-slate-800">₱${d}</span>
+                  <span id="${prefix}-sub-${d}" class="text-[10px] font-bold text-emerald-700">${formatPHP(sub)}</span>
+                </div>
+                <input type="number" min="0" step="1" data-dbk-denom="${prefix}" data-denom="${d}" value="${cnt}"
+                  oninput="recalcDaybookForm('${prefix}')"
+                  class="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-sm font-bold text-center focus:border-emerald-600 outline-none" />
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    function collectDenomObj(prefix) {
+      const obj = {};
+      let cashTotal = 0;
+      document.querySelectorAll(`[data-dbk-denom="${prefix}"]`).forEach(inp => {
+        const d = Number(inp.dataset.denom);
+        const cnt = Math.max(0, Math.floor(Number(inp.value || 0)));
+        obj[d] = cnt;
+        cashTotal += d * cnt;
+      });
+      return { denominations: obj, cashCounted: cashTotal };
+    }
+
+    function recalcDaybookForm(prefix) {
+      const { cashCounted } = collectDenomObj(prefix);
+      document.querySelectorAll(`[data-dbk-denom="${prefix}"]`).forEach(inp => {
+        const d = Number(inp.dataset.denom);
+        const cnt = Math.max(0, Math.floor(Number(inp.value || 0)));
+        const subEl = document.getElementById(`${prefix}-sub-${d}`);
+        if (subEl) subEl.textContent = formatPHP(d * cnt);
+      });
+
+      const digital = Number(document.getElementById(`${prefix}-digital`)?.value || 0);
+      const expenses = Number(document.getElementById(`${prefix}-expenses`)?.value || 0);
+      const expected = Number(document.getElementById(`${prefix}-expected`)?.value || 0);
+      const totalCollected = cashCounted + digital;
+      const variance = (totalCollected + expenses) - expected;
+
+      const cashEl = document.getElementById(`${prefix}-cash-total`);
+      const colEl = document.getElementById(`${prefix}-total-collected`);
+      const varEl = document.getElementById(`${prefix}-variance`);
+      const stEl = document.getElementById(`${prefix}-status`);
+
+      if (cashEl) cashEl.textContent = formatPHP(cashCounted);
+      if (colEl) colEl.textContent = formatPHP(totalCollected);
+      if (varEl) {
+        varEl.textContent = (variance > 0 ? '+' : '') + formatPHP(variance);
+        varEl.className = `text-base font-black ${variance < 0 ? 'text-rose-400' : variance > 0 ? 'text-emerald-300' : 'text-sky-300'}`;
+      }
+      if (stEl) {
+        stEl.textContent = variance < 0 ? 'SHORT' : variance > 0 ? 'OVER / SOBRA' : 'BALANCED';
+      }
+    }
+
+    function clearDaybookDenoms(prefix) {
+      document.querySelectorAll(`[data-dbk-denom="${prefix}"]`).forEach(inp => { inp.value = 0; });
+      recalcDaybookForm(prefix);
+    }
+
+    function submitStaffDaybook(staffId) {
+      const staff = db.staff.find(s => s.id === staffId);
+      if (!staff) return;
+      const date = document.getElementById('sdbk-date')?.value || todayStr();
+      const shift = document.getElementById('sdbk-shift')?.value || 'Closing';
+      const expectedCollection = Number(document.getElementById('sdbk-expected')?.value || 0);
+      const digitalTotal = Number(document.getElementById('sdbk-digital')?.value || 0);
+      const expenses = Number(document.getElementById('sdbk-expenses')?.value || 0);
+      const notes = (document.getElementById('sdbk-notes')?.value || '').trim();
+      const { denominations, cashCounted } = collectDenomObj('sdbk');
+
+      const totalCollected = cashCounted + digitalTotal;
+      const variance = (totalCollected + expenses) - expectedCollection;
+
+      if (totalCollected <= 0 && expenses <= 0) {
+        showToast('Please enter cash bills/coins or collection amount first.', 'error');
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const rec = {
+        id: uid('DBK'),
+        date,
+        staffId: staff.id,
+        staffName: staff.name,
+        shift,
+        expectedCollection,
+        cashCounted,
+        digitalTotal,
+        expenses,
+        totalCollected,
+        variance,
+        notes,
+        denominations,
+        timestamp: nowIso,
+        updatedAt: nowIso
+      };
+
+      if (!Array.isArray(db.daybookEntries)) db.daybookEntries = [];
+      db.daybookEntries.unshift(rec);
+      addLog('Daybook', 'SUBMIT', `${staff.name} saved ${shift} daybook for ${date}: Cash ${formatPHP(cashCounted)}, Total ${formatPHP(totalCollected)}`, true);
+      showToast(`Daybook saved! Total collected: ${formatPHP(totalCollected)}`, 'success');
+      renderStaffDashboard();
+    }
+
+    function openDaybookModal(editId = null) {
+      const existing = editId ? (db.daybookEntries || []).find(d => String(d.id) === String(editId)) : null;
+      const prefix = 'mdbk';
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 class="text-lg font-extrabold">${existing ? 'Edit Daybook Entry' : 'New Daybook Entry'}</h3>
+              <p class="text-xs text-slate-500">Count bills &amp; coins denomination for fast collection reconciliation.</p>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <form id="mdbk-form" class="space-y-4">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label class="text-xs font-bold text-slate-600">Date</label>
+                <input id="mdbk-date" type="date" required value="${existing ? existing.date : todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold" />
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Staff</label>
+                <select id="mdbk-staff" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white font-semibold">
+                  ${db.staff.map(s => `<option value="${s.id}" ${existing?.staffId === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Shift</label>
+                <select id="mdbk-shift" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white font-semibold">
+                  <option value="Morning" ${existing?.shift === 'Morning' ? 'selected' : ''}>Morning</option>
+                  <option value="Afternoon" ${existing?.shift === 'Afternoon' ? 'selected' : ''}>Afternoon</option>
+                  <option value="Closing" ${(!existing || existing?.shift === 'Closing') ? 'selected' : ''}>Closing</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <label class="text-xs font-extrabold uppercase tracking-wider text-slate-700">Bills &amp; Coins Denomination</label>
+                <button type="button" onclick="clearDaybookDenoms('${prefix}')" class="text-xs font-bold text-slate-500 hover:text-red-600">Clear Bills</button>
+              </div>
+              ${renderDenomGridHtml(prefix, existing?.denominations || {})}
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label class="text-xs font-bold text-slate-600">Expected Collection (₱)</label>
+                <input id="mdbk-expected" type="number" min="0" step="0.01" value="${existing ? existing.expectedCollection : 0}" oninput="recalcDaybookForm('${prefix}')" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" />
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">GCash / Bank / Online (₱)</label>
+                <input id="mdbk-digital" type="number" min="0" step="0.01" value="${existing ? existing.digitalTotal : 0}" oninput="recalcDaybookForm('${prefix}')" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" />
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Expenses / Deductions (₱)</label>
+                <input id="mdbk-expenses" type="number" min="0" step="0.01" value="${existing ? existing.expenses : 0}" oninput="recalcDaybookForm('${prefix}')" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-900 text-white p-4 rounded-xl text-center">
+              <div><p class="text-[10px] text-slate-400 uppercase">Cash Bills</p><p id="mdbk-cash-total" class="text-sm font-black text-emerald-300">₱0.00</p></div>
+              <div><p class="text-[10px] text-slate-400 uppercase">Total Collected</p><p id="mdbk-total-collected" class="text-sm font-black text-white">₱0.00</p></div>
+              <div><p class="text-[10px] text-slate-400 uppercase">Variance</p><p id="mdbk-variance" class="text-sm font-black text-sky-300">₱0.00</p></div>
+              <div><p class="text-[10px] text-slate-400 uppercase">Status</p><p id="mdbk-status" class="text-xs font-bold mt-1">BALANCED</p></div>
+            </div>
+
+            <div>
+              <label class="text-xs font-bold text-slate-600">Notes</label>
+              <input id="mdbk-notes" type="text" value="${existing ? escapeHtml(existing.notes || '') : ''}" placeholder="Optional remarks..." class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+            </div>
+
+            <div class="flex justify-end gap-2">
+              <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold">Save Daybook</button>
+            </div>
+          </form>
+        </div>
+      `, 'max-w-2xl');
+
+      recalcDaybookForm(prefix);
+
+      document.getElementById('mdbk-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const staffId = document.getElementById('mdbk-staff').value;
+        const stf = db.staff.find(s => s.id === staffId);
+        const date = document.getElementById('mdbk-date').value;
+        const shift = document.getElementById('mdbk-shift').value;
+        const expectedCollection = Number(document.getElementById('mdbk-expected').value || 0);
+        const digitalTotal = Number(document.getElementById('mdbk-digital').value || 0);
+        const expenses = Number(document.getElementById('mdbk-expenses').value || 0);
+        const notes = document.getElementById('mdbk-notes').value.trim();
+        const { denominations, cashCounted } = collectDenomObj(prefix);
+        const totalCollected = cashCounted + digitalTotal;
+        const variance = (totalCollected + expenses) - expectedCollection;
+        const nowIso = new Date().toISOString();
+
+        const rec = {
+          id: existing ? existing.id : uid('DBK'),
+          date,
+          staffId,
+          staffName: stf ? stf.name : 'Unknown',
+          shift,
+          expectedCollection,
+          cashCounted,
+          digitalTotal,
+          expenses,
+          totalCollected,
+          variance,
+          notes,
+          denominations,
+          timestamp: existing?.timestamp || nowIso,
+          updatedAt: nowIso
+        };
+
+        if (existing) {
+          const i = db.daybookEntries.findIndex(d => String(d.id) === String(existing.id));
+          db.daybookEntries[i] = rec;
+          addLog('Daybook', 'EDIT', `Updated ${rec.staffName} daybook for ${date} (${formatPHP(totalCollected)})`);
+        } else {
+          db.daybookEntries.unshift(rec);
+          addLog('Daybook', 'ADD', `Added ${rec.staffName} daybook for ${date} (${formatPHP(totalCollected)})`);
+        }
+        saveDB();
+        closeModal();
+        showToast('Daybook entry saved!', 'success');
+        renderActiveTab();
+      });
+    }
+
+    function viewDaybookDenomsModal(id) {
+      const entry = (db.daybookEntries || []).find(d => String(d.id) === String(id));
+      if (!entry) return;
+      const denoms = entry.denominations || {};
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 class="text-lg font-extrabold">Denomination Breakdown • ${escapeHtml(entry.staffName)}</h3>
+              <p class="text-xs text-slate-500">${escapeHtml(entry.date)} • ${escapeHtml(entry.shift || 'Closing')}</p>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            ${DENOMINATIONS.map(d => {
+              const cnt = Number(denoms[d] || 0);
+              return `
+                <div class="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-center">
+                  <p class="text-xs font-black text-slate-800">₱${d}</p>
+                  <p class="text-sm font-bold text-slate-600 mt-0.5">${cnt} pc(s)</p>
+                  <p class="text-[11px] font-bold text-emerald-700">${formatPHP(d * cnt)}</p>
+                </div>
+              `;
+            }).join('')}
+          </div>
+          <div class="grid grid-cols-3 gap-2 bg-slate-900 text-white p-4 rounded-xl text-center">
+            <div><p class="text-[10px] text-slate-400 uppercase">Cash Bills</p><p class="text-sm font-black text-emerald-300">${formatPHP(entry.cashCounted)}</p></div>
+            <div><p class="text-[10px] text-slate-400 uppercase">Digital</p><p class="text-sm font-black text-white">${formatPHP(entry.digitalTotal)}</p></div>
+            <div><p class="text-[10px] text-slate-400 uppercase">Variance</p><p class="text-sm font-black ${Number(entry.variance) < 0 ? 'text-rose-400' : 'text-sky-300'}">${formatPHP(entry.variance)}</p></div>
+          </div>
+          ${entry.notes ? `<p class="text-xs text-slate-600 bg-slate-50 p-3 rounded-xl border border-slate-200"><strong>Notes:</strong> ${escapeHtml(entry.notes)}</p>` : ''}
+          <div class="flex justify-end">
+            <button onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold">Close</button>
+          </div>
+        </div>
+      `, 'max-w-xl');
+    }
+
+    function deleteDaybookEntry(id) {
+      db.daybookEntries = (db.daybookEntries || []).filter(d => String(d.id) !== String(id));
+      recordDeletedId('daybookEntries', id);
+      addLog('Daybook', 'DELETE', `Deleted daybook entry ${id}`, true);
+      showToast('Daybook entry deleted.', 'info');
+      renderActiveTab();
+    }
+
+    function renderDaybookTab(container) {
+      const list = (db.daybookEntries || [])
+        .filter(d => {
+          const md = !daybookDateFilter || d.date === daybookDateFilter;
+          const ms = daybookStaffFilter === 'ALL' || d.staffId === daybookStaffFilter;
+          return md && ms;
+        })
+        .slice()
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0));
+
+      const totalCash = list.reduce((s, d) => s + Number(d.cashCounted || 0), 0);
+      const totalDigital = list.reduce((s, d) => s + Number(d.digitalTotal || 0), 0);
+      const totalExpenses = list.reduce((s, d) => s + Number(d.expenses || 0), 0);
+      const totalVariance = list.reduce((s, d) => s + Number(d.variance || 0), 0);
+
+      container.innerHTML = `
+        <div class="space-y-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-2xl font-extrabold text-slate-900">Daybook &amp; Collection</h2>
+              <p class="text-sm text-slate-500">Staff &amp; store daily collection entries with bills/coins denomination counts.</p>
+            </div>
+            <button onclick="openDaybookModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+              <i data-lucide="book-open-check" class="w-4 h-4"></i> New Daybook Entry
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+              <p class="text-[11px] font-bold uppercase text-slate-400">Cash Bills Counted</p>
+              <p class="text-xl font-black text-emerald-700 mt-1">${formatPHP(totalCash)}</p>
+            </div>
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+              <p class="text-[11px] font-bold uppercase text-slate-400">Digital / Online</p>
+              <p class="text-xl font-black text-slate-900 mt-1">${formatPHP(totalDigital)}</p>
+            </div>
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+              <p class="text-[11px] font-bold uppercase text-slate-400">Expenses</p>
+              <p class="text-xl font-black text-amber-600 mt-1">${formatPHP(totalExpenses)}</p>
+            </div>
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+              <p class="text-[11px] font-bold uppercase text-slate-400">Net Variance</p>
+              <p class="text-xl font-black ${totalVariance < 0 ? 'text-rose-600' : totalVariance > 0 ? 'text-emerald-700' : 'text-blue-600'} mt-1">${formatPHP(totalVariance)}</p>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-3 bg-white p-4 rounded-2xl border border-slate-200">
+            <input type="date" value="${escapeHtml(daybookDateFilter)}" onchange="daybookDateFilter=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+            ${daybookDateFilter ? `<button onclick="daybookDateFilter=''; renderActiveTab();" class="text-xs font-bold text-slate-500 hover:text-slate-900">Clear Date</button>` : ''}
+            <select onchange="daybookStaffFilter=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
+              <option value="ALL" ${daybookStaffFilter === 'ALL' ? 'selected' : ''}>All Staff</option>
+              ${db.staff.map(s => `<option value="${s.id}" ${daybookStaffFilter === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+            </select>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100">
+                  <tr>
+                    <th class="text-left px-4 py-3">Date / Shift</th>
+                    <th class="text-left px-4 py-3">Staff</th>
+                    <th class="text-right px-4 py-3">Cash Bills</th>
+                    <th class="text-right px-4 py-3">Digital</th>
+                    <th class="text-right px-4 py-3">Expenses</th>
+                    <th class="text-right px-4 py-3">Total Collected</th>
+                    <th class="text-right px-4 py-3">Variance</th>
+                    <th class="text-right px-4 py-3">Actions</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${list.length === 0 ? '<tr><td colspan="8" class="px-4 py-8 text-center text-slate-400 text-xs">No daybook entries found.</td></tr>' : list.map(d => {
+                    const v = Number(d.variance || 0);
+                    return `
+                      <tr>
+                        <td class="px-4 py-3 whitespace-nowrap">
+                          <div class="font-bold text-slate-800">${escapeHtml(d.date)}</div>
+                          <div class="text-[11px] text-slate-400">${escapeHtml(d.shift || 'Closing')}</div>
+                        </td>
+                        <td class="px-4 py-3 font-bold">${escapeHtml(d.staffName)}</td>
+                        <td class="px-4 py-3 text-right font-semibold text-emerald-700">${formatPHP(d.cashCounted)}</td>
+                        <td class="px-4 py-3 text-right">${formatPHP(d.digitalTotal)}</td>
+                        <td class="px-4 py-3 text-right text-amber-700">${formatPHP(d.expenses)}</td>
+                        <td class="px-4 py-3 text-right font-black text-slate-900">${formatPHP(d.totalCollected)}</td>
+                        <td class="px-4 py-3 text-right font-bold ${v < 0 ? 'text-rose-600' : v > 0 ? 'text-emerald-700' : 'text-blue-600'}">${formatPHP(v)}</td>
+                        <td class="px-4 py-3 text-right whitespace-nowrap">
+                          <button onclick="viewDaybookDenomsModal('${d.id}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold mr-1">Bills</button>
+                          <button onclick="openDaybookModal('${d.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                          <button onclick="deleteDaybookEntry('${d.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     function renderLogin() {
       document.getElementById('app').innerHTML = `
         <div class="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-emerald-950 via-emerald-900 to-slate-900">
@@ -965,6 +1382,7 @@
         case 'shipments': renderShipmentsTab(main); break;
         case 'stock': renderStockTab(main); break;
         case 'cash': renderCashTab(main); break;
+        case 'daybook': renderDaybookTab(main); break;
         case 'staff': renderStaffTab(main); break;
         case 'logs': renderLogsTab(main); break;
         case 'backup': renderBackupTab(main); break;
@@ -985,6 +1403,7 @@
         { id: 'shipments', label: 'Shipments', shortLabel: 'Ships', icon: 'ship' },
         { id: 'stock', label: 'Stock Movements', shortLabel: 'Stock', icon: 'boxes' },
         { id: 'cash', label: 'Cash Audits', shortLabel: 'Cash', icon: 'banknote' },
+        { id: 'daybook', label: 'Daybook', shortLabel: 'Book', icon: 'book-open-check' },
         { id: 'staff', label: 'Staff & Payroll', shortLabel: 'Staff', icon: 'users', badge: pendingCount },
         { id: 'logs', label: 'Audit Logs', shortLabel: 'Logs', icon: 'history' },
         { id: 'backup', label: 'Backup & Sync', shortLabel: 'Sync', icon: 'cloud-upload' }
@@ -1039,10 +1458,10 @@
             <main id="main-content" class="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto"></main>
           </div>
 
-          <nav class="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 flex items-center justify-around px-1 py-1.5 shadow-lg">
+          <nav class="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 flex items-center justify-around px-0.5 py-1.5 shadow-lg">
             ${navItems.map(n => `
               <button onclick="switchTab('${n.id}')"
-                class="relative flex flex-col items-center justify-center px-1.5 py-1 rounded-xl text-[10px] font-bold transition ${activeTab === n.id ? 'text-emerald-700 bg-emerald-50' : 'text-slate-500 hover:text-slate-800'}">
+                class="relative flex flex-col items-center justify-center px-1 py-1 rounded-xl text-[10px] font-bold transition ${activeTab === n.id ? 'text-emerald-700 bg-emerald-50' : 'text-slate-500 hover:text-slate-800'}">
                 <i data-lucide="${n.icon}" class="w-4 h-4 mb-0.5"></i>
                 <span>${n.shortLabel}</span>
                 ${n.badge > 0 ? `<span class="absolute -top-0.5 right-0 w-4 h-4 rounded-full text-[9px] font-black bg-amber-400 text-amber-950 flex items-center justify-center">${n.badge}</span>` : ''}
@@ -1125,6 +1544,10 @@
         .slice()
         .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
       const upcomingOffDuty = myOffDutyNotices.filter(n => (n.date || '') >= today);
+      const myDaybook = (db.daybookEntries || [])
+        .filter(d => d.staffId === staff.id)
+        .slice()
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0));
       const myTimeLogs = p.attendanceLogs.slice().reverse();
 
       document.getElementById('app').innerHTML = `
@@ -1220,6 +1643,102 @@
                   <span class="text-[11px] text-emerald-100 font-medium">Auto-detects Present (≤ ${cutoffFormatted}) or Half Day (&gt; ${cutoffFormatted})</span>
                 </button>
               `}
+            </section>
+
+            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div class="flex items-center gap-2.5">
+                  <div class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                    <i data-lucide="book-open-check" class="w-5 h-5"></i>
+                  </div>
+                  <div>
+                    <h2 class="font-bold text-slate-800 text-base">Daily Collection Daybook (Bills Counter)</h2>
+                    <p class="text-xs text-slate-500">Isipa ang kwarta gamit ang denominations para dali ra i-save.</p>
+                  </div>
+                </div>
+                <button type="button" onclick="clearDaybookDenoms('sdbk')" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-red-50 hover:text-red-600 text-xs font-bold text-slate-600">
+                  Clear Bills
+                </button>
+              </div>
+
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label class="text-[11px] font-bold uppercase text-slate-500">Date</label>
+                  <input id="sdbk-date" type="date" value="${today}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold" />
+                </div>
+                <div>
+                  <label class="text-[11px] font-bold uppercase text-slate-500">Shift</label>
+                  <select id="sdbk-shift" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
+                    <option value="Morning">Morning</option>
+                    <option value="Afternoon">Afternoon</option>
+                    <option value="Closing" selected>Closing</option>
+                  </select>
+                </div>
+              </div>
+
+              ${renderDenomGridHtml('sdbk', {})}
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label class="text-[11px] font-bold uppercase text-slate-500">Expected Collection (₱)</label>
+                  <input id="sdbk-expected" type="number" min="0" step="0.01" value="0" oninput="recalcDaybookForm('sdbk')" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" />
+                </div>
+                <div>
+                  <label class="text-[11px] font-bold uppercase text-slate-500">GCash / Bank / Online (₱)</label>
+                  <input id="sdbk-digital" type="number" min="0" step="0.01" value="0" oninput="recalcDaybookForm('sdbk')" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" />
+                </div>
+                <div>
+                  <label class="text-[11px] font-bold uppercase text-slate-500">Expenses / Deductions (₱)</label>
+                  <input id="sdbk-expenses" type="number" min="0" step="0.01" value="0" oninput="recalcDaybookForm('sdbk')" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-900 text-white p-4 rounded-xl text-center">
+                <div><p class="text-[10px] text-slate-400 uppercase">Cash Bills</p><p id="sdbk-cash-total" class="text-sm font-black text-emerald-300">₱0.00</p></div>
+                <div><p class="text-[10px] text-slate-400 uppercase">Total Collected</p><p id="sdbk-total-collected" class="text-sm font-black text-white">₱0.00</p></div>
+                <div><p class="text-[10px] text-slate-400 uppercase">Variance</p><p id="sdbk-variance" class="text-sm font-black text-sky-300">₱0.00</p></div>
+                <div><p class="text-[10px] text-slate-400 uppercase">Status</p><p id="sdbk-status" class="text-xs font-bold mt-1">BALANCED</p></div>
+              </div>
+
+              <div class="flex flex-col sm:flex-row gap-2.5">
+                <input id="sdbk-notes" type="text" placeholder="Notes (e.g. pamasahe, labor, stall collection)..." class="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+                <button type="button" onclick="submitStaffDaybook('${staff.id}')" class="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-sm shadow-sm flex items-center justify-center gap-2 shrink-0">
+                  <i data-lucide="save" class="w-4 h-4"></i> Save Daybook
+                </button>
+              </div>
+
+              ${myDaybook.length > 0 ? `
+                <div class="pt-2 border-t border-slate-100">
+                  <p class="text-xs font-bold uppercase text-slate-400 mb-2">My Recent Daybook Entries</p>
+                  <div class="overflow-x-auto max-h-48 overflow-y-auto rounded-xl border border-slate-200">
+                    <table class="w-full text-xs">
+                      <thead class="bg-slate-50 text-slate-500 uppercase">
+                        <tr>
+                          <th class="text-left px-3 py-2">Date</th>
+                          <th class="text-left px-3 py-2">Shift</th>
+                          <th class="text-right px-3 py-2">Cash Bills</th>
+                          <th class="text-right px-3 py-2">Total</th>
+                          <th class="text-right px-3 py-2">Variance</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-slate-100">
+                        ${myDaybook.slice(0, 10).map(d => {
+                          const v = Number(d.variance || 0);
+                          return `
+                            <tr>
+                              <td class="px-3 py-2 font-semibold">${escapeHtml(d.date)}</td>
+                              <td class="px-3 py-2 text-slate-500">${escapeHtml(d.shift || 'Closing')}</td>
+                              <td class="px-3 py-2 text-right font-bold text-emerald-700">${formatPHP(d.cashCounted)}</td>
+                              <td class="px-3 py-2 text-right font-black">${formatPHP(d.totalCollected)}</td>
+                              <td class="px-3 py-2 text-right font-bold ${v < 0 ? 'text-rose-600' : v > 0 ? 'text-emerald-700' : 'text-blue-600'}">${formatPHP(v)}</td>
+                            </tr>
+                          `;
+                        }).join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ` : ''}
             </section>
 
             <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-2">
@@ -1428,6 +1947,7 @@
           </main>
         </div>
       `;
+      recalcDaybookForm('sdbk');
       updateSyncStatusUI(db.settings?.cloudSyncUrl ? (syncState === 'syncing' ? 'syncing' : (db.settings?.lastSync ? 'synced' : 'idle')) : 'offline');
       if (window.lucide) lucide.createIcons();
       if (!todayStatus) startStaffClock();
