@@ -136,11 +136,14 @@
     }
 
     function isWebAuthnReady() {
-      return Boolean(window.PublicKeyCredential && window.isSecureContext);
+      return Boolean(window.PublicKeyCredential && navigator.credentials && window.isSecureContext);
     }
 
     function bufferToBase64(buffer) {
-      return btoa(String.fromCharCode(...new Uint8Array(buffer)));
+      const bytes = new Uint8Array(buffer);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
     }
 
     function base64ToBuffer(base64) {
@@ -150,12 +153,35 @@
       return bytes.buffer;
     }
 
-    function refreshBioOverlayUI() {
+    async function checkPlatformBiometricAvailable() {
+      if (!isWebAuthnReady()) return false;
+      try {
+        if (typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === 'function') {
+          return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    async function refreshBioOverlayUI() {
       const overlay = document.getElementById('bioLockOverlay');
       const btnBio = document.getElementById('btnBioUnlock');
+      const statusEl = document.getElementById('bioLockStatus');
       if (!overlay || !btnBio) return;
       const hasCred = Boolean(localStorage.getItem(BIO_CRED_KEY));
+      const platformAvail = await checkPlatformBiometricAvailable();
       btnBio.classList.toggle('hidden', !(hasCred && isWebAuthnReady()));
+      if (statusEl && !statusEl.textContent) {
+        if (!window.isSecureContext) {
+          statusEl.textContent = 'Needs HTTPS (GitHub Pages URL).';
+        } else if (!platformAvail) {
+          statusEl.textContent = 'No device biometric sensor detected — use PIN.';
+        } else if (!hasCred) {
+          statusEl.textContent = 'Log in first, then register fingerprint in Backup & Lock.';
+        }
+      }
       if (window.lucide) lucide.createIcons();
     }
 
@@ -166,10 +192,11 @@
       if (statusEl) statusEl.textContent = '';
       overlay.classList.remove('hidden');
       overlay.style.display = 'flex';
-      refreshBioOverlayUI();
-      if (autoPrompt && localStorage.getItem(BIO_CRED_KEY) && isWebAuthnReady()) {
-        loginWithBiometric();
-      }
+      refreshBioOverlayUI().then(() => {
+        if (autoPrompt && localStorage.getItem(BIO_CRED_KEY) && isWebAuthnReady()) {
+          loginWithBiometric();
+        }
+      });
     }
 
     function hideBioLockOverlay() {
@@ -203,7 +230,7 @@
 
     async function registerBiometric() {
       if (!isWebAuthnReady()) {
-        showToast('Fingerprint requires HTTPS (Netlify, GitHub Pages, or Google Sites).', 'error');
+        showToast('Fingerprint requires HTTPS and a supported browser (not in-app browser).', 'error');
         return;
       }
       try {
@@ -212,32 +239,37 @@
         const userId = new Uint8Array(16);
         crypto.getRandomValues(userId);
 
-        const credential = await navigator.credentials.create({
-          publicKey: {
-            challenge,
-            rp: { name: 'J&R Vegetables and Spices Store' },
-            user: {
-              id: userId,
-              name: (currentUser?.username || 'admin') + '@jrstore.local',
-              displayName: currentUser?.name || 'J&R Owner'
-            },
-            pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
-            authenticatorSelection: {
-              authenticatorAttachment: 'platform',
-              userVerification: 'required'
-            },
-            timeout: 60000
-          }
-        });
+        const publicKey = {
+          challenge,
+          rp: { name: 'J&R Vegetables and Spices Store' },
+          user: {
+            id: userId,
+            name: (currentUser?.username || 'admin') + '@jrstore.local',
+            displayName: currentUser?.name || 'J&R Owner'
+          },
+          pubKeyCredParams: [
+            { type: 'public-key', alg: -7 },
+            { type: 'public-key', alg: -257 }
+          ],
+          authenticatorSelection: {
+            authenticatorAttachment: 'platform',
+            userVerification: 'preferred'
+          },
+          timeout: 60000
+        };
 
+        const credential = await navigator.credentials.create({ publicKey });
         localStorage.setItem(BIO_CRED_KEY, bufferToBase64(credential.rawId));
         localStorage.setItem(BIO_ENABLED_KEY, 'true');
         addLog('Security', 'BIOMETRIC_REGISTER', `Registered fingerprint lock for ${currentUser?.name || 'Admin'}`, true);
         showToast('Fingerprint registered on this device!', 'success');
-        refreshBioOverlayUI();
+        await refreshBioOverlayUI();
         renderActiveTab();
       } catch (err) {
-        showToast('Fingerprint setup cancelled or failed: ' + err.message, 'error');
+        const msg = err?.name === 'NotAllowedError'
+          ? 'Cancelled or blocked by browser/device.'
+          : (err?.message || 'Fingerprint setup failed.');
+        showToast(`Fingerprint error: ${msg}`, 'error');
       }
     }
 
@@ -248,6 +280,10 @@
         if (statusEl) statusEl.textContent = 'No fingerprint registered yet.';
         return;
       }
+      if (!isWebAuthnReady()) {
+        if (statusEl) statusEl.textContent = 'Open in Chrome/Safari over HTTPS.';
+        return;
+      }
       try {
         const challenge = new Uint8Array(32);
         crypto.getRandomValues(challenge);
@@ -255,7 +291,7 @@
           publicKey: {
             challenge,
             allowCredentials: [{ id: base64ToBuffer(savedCredId), type: 'public-key' }],
-            userVerification: 'required',
+            userVerification: 'preferred',
             timeout: 60000
           }
         });
@@ -264,7 +300,10 @@
           showToast('Unlocked with Fingerprint!', 'success');
         }
       } catch (err) {
-        if (statusEl) statusEl.textContent = 'Fingerprint verification cancelled. Use PIN instead.';
+        const msg = err?.name === 'NotAllowedError'
+          ? 'Fingerprint cancelled or timed out. Use PIN instead.'
+          : (err?.message || 'Verification failed. Use PIN instead.');
+        if (statusEl) statusEl.textContent = msg;
       }
     }
 
@@ -308,11 +347,6 @@
     function todayStr() {
       const d = new Date();
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    }
-
-    function firstDayOfMonthStr() {
-      const d = new Date();
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
     }
 
     function dayMinus(n) {
@@ -772,7 +806,7 @@
               <div class="flex items-center justify-between flex-wrap gap-2">
                 <div>
                   <h3 class="font-bold text-lg">Device Fingerprint / Biometric Lock</h3>
-                  <p class="text-xs text-slate-500">Status: <strong>${hasCred ? 'Fingerprint Registered' : 'Not Registered Yet'}</strong></p>
+                  <p class="text-xs text-slate-500">Status: <strong>${hasCred ? 'Fingerprint Registered' : 'Not Registered Yet'}</strong> • Origin: <code>${escapeHtml(window.location.origin)}</code></p>
                 </div>
                 <label class="inline-flex items-center gap-2 text-xs font-bold">
                   <input type="checkbox" ${isBioLockEnabled() ? 'checked' : ''} onchange="toggleBioLockEnabled(this.checked)" />
