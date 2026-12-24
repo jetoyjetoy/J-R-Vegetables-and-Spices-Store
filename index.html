@@ -30,6 +30,10 @@
       justify-content: center;
       padding: 20px;
     }
+    #bioLockOverlay.hidden {
+      display: none !important;
+      pointer-events: none !important;
+    }
 
     @media print {
       #bioLockOverlay { display: none !important; }
@@ -72,14 +76,14 @@
 <body class="text-slate-800 antialiased min-h-screen flex flex-col">
 
   <!-- BIOMETRIC / PIN LOCK OVERLAY -->
-  <div id="bioLockOverlay" class="hidden">
+  <div id="bioLockOverlay" class="hidden" style="display:none;">
     <div class="w-full max-w-sm bg-slate-900/95 border border-emerald-500/30 rounded-3xl p-7 text-center text-white shadow-2xl space-y-4">
       <div class="w-16 h-16 mx-auto rounded-2xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center">
         <i data-lucide="fingerprint" class="w-9 h-9 text-emerald-300"></i>
       </div>
       <div>
         <h2 class="text-xl font-extrabold tracking-tight">Device Fingerprint Lock</h2>
-        <p class="text-xs text-emerald-200/80 mt-1">I-scan imong fingerprint o gamita ang PIN para ma-unlock ang J&amp;R portal.</p>
+        <p class="text-xs text-emerald-200/80 mt-1">Scan your fingerprint or enter your PIN to unlock the J&amp;R portal.</p>
       </div>
 
       <button type="button" id="btnBioUnlock" onclick="loginWithBiometric()"
@@ -161,6 +165,7 @@
       if (!overlay) return;
       if (statusEl) statusEl.textContent = '';
       overlay.classList.remove('hidden');
+      overlay.style.display = 'flex';
       refreshBioOverlayUI();
       if (autoPrompt && localStorage.getItem(BIO_CRED_KEY) && isWebAuthnReady()) {
         loginWithBiometric();
@@ -170,7 +175,10 @@
     function hideBioLockOverlay() {
       const overlay = document.getElementById('bioLockOverlay');
       const pinInp = document.getElementById('bioPinInput');
-      if (overlay) overlay.classList.add('hidden');
+      if (overlay) {
+        overlay.classList.add('hidden');
+        overlay.style.display = 'none';
+      }
       if (pinInp) pinInp.value = '';
     }
 
@@ -178,14 +186,14 @@
       const entered = (document.getElementById('bioPinInput')?.value || '').trim();
       const statusEl = document.getElementById('bioLockStatus');
       if (!entered) {
-        if (statusEl) statusEl.textContent = 'Palihug butangi og PIN.';
+        if (statusEl) statusEl.textContent = 'Enter your PIN first.';
         return;
       }
       if (entered === getBioPin()) {
         hideBioLockOverlay();
         showToast('Unlocked with PIN!', 'success');
       } else {
-        if (statusEl) statusEl.textContent = 'Sayop nga PIN. Sulayi utro.';
+        if (statusEl) statusEl.textContent = 'Incorrect PIN. Try again.';
       }
     }
 
@@ -195,7 +203,7 @@
 
     async function registerBiometric() {
       if (!isWebAuthnReady()) {
-        showToast('Fingerprint requires HTTPS (Netlify / GitHub Pages / Google Sites).', 'error');
+        showToast('Fingerprint requires HTTPS (Netlify, GitHub Pages, or Google Sites).', 'error');
         return;
       }
       try {
@@ -229,7 +237,7 @@
         refreshBioOverlayUI();
         renderActiveTab();
       } catch (err) {
-        showToast('Fingerprint setup cancelled/failed: ' + err.message, 'error');
+        showToast('Fingerprint setup cancelled or failed: ' + err.message, 'error');
       }
     }
 
@@ -237,7 +245,7 @@
       const savedCredId = localStorage.getItem(BIO_CRED_KEY);
       const statusEl = document.getElementById('bioLockStatus');
       if (!savedCredId) {
-        if (statusEl) statusEl.textContent = 'Wala pay naka-register nga fingerprint.';
+        if (statusEl) statusEl.textContent = 'No fingerprint registered yet.';
         return;
       }
       try {
@@ -256,7 +264,7 @@
           showToast('Unlocked with Fingerprint!', 'success');
         }
       } catch (err) {
-        if (statusEl) statusEl.textContent = 'Wala ma-verify ang fingerprint. Gamit lang og PIN.';
+        if (statusEl) statusEl.textContent = 'Fingerprint verification cancelled. Use PIN instead.';
       }
     }
 
@@ -302,12 +310,6 @@
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     }
 
-    function tomorrowStr() {
-      const d = new Date();
-      d.setDate(d.getDate() + 1);
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    }
-
     function firstDayOfMonthStr() {
       const d = new Date();
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
@@ -319,13 +321,6 @@
       return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
     }
 
-    function formatDayName(dateStr) {
-      if (!dateStr) return '';
-      const d = new Date(dateStr + 'T00:00:00');
-      if (Number.isNaN(d.getTime())) return '';
-      return d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
-    }
-
     function uid(prefix = 'ID') {
       return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     }
@@ -334,16 +329,13 @@
       return '₱' + Number(val || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
 
-    function formatDenomSummary(denoms = {}) {
-      if (!denoms || typeof denoms !== 'object') return 'No bill breakdown';
-      const parts = DENOMINATIONS
-        .map(d => {
-          const cnt = Number(denoms[d] || 0);
-          if (cnt <= 0) return null;
-          return `₱${d}×${cnt} (${formatPHP(d * cnt)})`;
-        })
-        .filter(Boolean);
-      return parts.length > 0 ? parts.join(', ') : 'No bill breakdown';
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     }
 
     function printDaybookThermal80mm(id) {
@@ -413,59 +405,6 @@
       }, 150);
     }
 
-    function currentTime24Str() {
-      const d = new Date();
-      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    }
-
-    function formatTime12Hr(time24) {
-      if (!time24 || typeof time24 !== 'string') return '';
-      const parts = time24.split(':');
-      if (parts.length < 2) return time24;
-      let hr = Number(parts[0]);
-      const min = String(parts[1]).padStart(2, '0');
-      if (Number.isNaN(hr)) return time24;
-      const period = hr >= 12 ? 'PM' : 'AM';
-      hr = hr % 12;
-      if (hr === 0) hr = 12;
-      return `${hr}:${min} ${period}`;
-    }
-
-    function escapeHtml(str) {
-      return String(str ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-    }
-
-    function normalizeAttendanceEntry(raw) {
-      if (!raw) return { status: null, timeIn: '', timestamp: '', updatedBy: '' };
-      if (typeof raw === 'string') return { status: raw, timeIn: '', timestamp: '', updatedBy: '' };
-      return {
-        status: raw.status || null,
-        timeIn: raw.timeIn || '',
-        timestamp: raw.timestamp || '',
-        updatedBy: raw.updatedBy || ''
-      };
-    }
-
-    function getAttendanceEntry(dateStr, staffId) {
-      return normalizeAttendanceEntry(db.attendance?.[dateStr]?.[staffId]);
-    }
-
-    function setAttendanceEntry(dateStr, staffId, entryObj) {
-      if (!db.attendance[dateStr]) db.attendance[dateStr] = {};
-      const status = entryObj.status;
-      db.attendance[dateStr][staffId] = {
-        status,
-        timeIn: status === 'Absent' ? '' : (entryObj.timeIn || ''),
-        timestamp: entryObj.timestamp || new Date().toISOString(),
-        updatedBy: entryObj.updatedBy || (currentUser ? currentUser.name : 'System')
-      };
-    }
-
     function emptyDeletedIds() {
       return {
         staff: [], users: [], shipments: [], stockMovements: [],
@@ -527,25 +466,10 @@
     let db = null;
     let currentUser = null;
     let activeTab = 'shipments';
-    let attendanceDate = todayStr();
-    let timeLogStart = dayMinus(7);
-    let timeLogEnd = todayStr();
-    let timeLogStaffFilter = 'ALL';
-    let payrollStart = firstDayOfMonthStr();
-    let payrollEnd = todayStr();
-    let bvFilterStaff = 'ALL';
-    let bvFilterType = 'ALL';
-    let daybookDateFilter = '';
-    let daybookStaffFilter = 'ALL';
-    let logSearch = '';
-    let logModuleFilter = 'ALL';
-    let modalShipmentItems = [];
     let autoSyncTimer = null;
     let syncState = 'idle';
     let pendingCloudDirty = false;
-    let autoPullTimer = null;
     let isSyncingNow = false;
-    let lastLocalMutationAt = 0;
 
     function normalizeSchema(data) {
       const base = getInitialData();
@@ -585,49 +509,6 @@
           autoSync: safeData.settings?.autoSync !== undefined ? Boolean(safeData.settings.autoSync) : true,
           presentCutoffTime: safeData.settings?.presentCutoffTime || '08:30'
         }
-      };
-    }
-
-    function recordDeletedId(collectionKey, id) {
-      if (!id) return;
-      if (!db.deletedIds) db.deletedIds = emptyDeletedIds();
-      const cur = Array.isArray(db.deletedIds[collectionKey]) ? db.deletedIds[collectionKey] : [];
-      db.deletedIds[collectionKey] = Array.from(new Set([...cur.map(String), String(id)])).slice(-300);
-    }
-
-    function mergeArrayById(localArr, remoteArr, deletedSet) {
-      const map = new Map();
-      (Array.isArray(remoteArr) ? remoteArr : []).forEach(x => { if (x && x.id) map.set(String(x.id), x); });
-      (Array.isArray(localArr) ? localArr : []).forEach(x => { if (x && x.id) map.set(String(x.id), x); });
-      (deletedSet || new Set()).forEach(id => map.delete(String(id)));
-      return Array.from(map.values());
-    }
-
-    function mergeClientWithRemote(localData, remoteData, preserveUrl, preserveAutoSync, lastSyncIso, remoteDeletedOverride) {
-      const loc = normalizeSchema(localData);
-      const rem = normalizeSchema(remoteData);
-      const remDel = remoteDeletedOverride && typeof remoteDeletedOverride === 'object' ? remoteDeletedOverride : rem.deletedIds;
-      const mergedDel = emptyDeletedIds();
-      Object.keys(mergedDel).forEach(k => {
-        mergedDel[k] = Array.from(new Set([...(loc.deletedIds?.[k] || []), ...(remDel?.[k] || [])].map(String))).slice(-300);
-      });
-      const delSets = Object.fromEntries(Object.keys(mergedDel).map(k => [k, new Set(mergedDel[k])]));
-      return {
-        ...rem,
-        storeName: loc.storeName || rem.storeName,
-        staff: mergeArrayById(loc.staff, rem.staff, delSets.staff),
-        users: mergeArrayById(loc.users, rem.users, delSets.users),
-        shipments: mergeArrayById(loc.shipments, rem.shipments, delSets.shipments),
-        stockMovements: mergeArrayById(loc.stockMovements, rem.stockMovements, delSets.stockMovements),
-        cashAudits: mergeArrayById(loc.cashAudits, rem.cashAudits, delSets.cashAudits),
-        daybookEntries: mergeArrayById(loc.daybookEntries, rem.daybookEntries, delSets.daybookEntries),
-        bonusValeHistory: mergeArrayById(loc.bonusValeHistory, rem.bonusValeHistory, delSets.bonusValeHistory),
-        withdrawalRequests: mergeArrayById(loc.withdrawalRequests, rem.withdrawalRequests, delSets.withdrawalRequests),
-        absentRequests: mergeArrayById(loc.absentRequests, rem.absentRequests, delSets.absentRequests),
-        offDutyNotices: mergeArrayById(loc.offDutyNotices, rem.offDutyNotices, delSets.offDutyNotices),
-        logs: mergeArrayById(loc.logs, rem.logs, delSets.logs).slice(0, 500),
-        deletedIds: mergedDel,
-        settings: { ...rem.settings, cloudSyncUrl: preserveUrl, autoSync: preserveAutoSync, lastSync: lastSyncIso || rem.settings.lastSync || loc.settings.lastSync }
       };
     }
 
@@ -677,7 +558,6 @@
 
     function scheduleAutoSync(immediate = false) {
       pendingCloudDirty = true;
-      lastLocalMutationAt = Date.now();
       if (!db?.settings?.cloudSyncUrl || db?.settings?.autoSync === false) return;
       if (autoSyncTimer) clearTimeout(autoSyncTimer);
       autoSyncTimer = setTimeout(() => pushToCloudNow('movement'), immediate ? 150 : 900);
@@ -724,19 +604,6 @@
       setTimeout(() => el.remove(), 3000);
     }
 
-    function openModal(html, maxWidthClass = 'max-w-xl') {
-      const backdrop = document.getElementById('modal-backdrop');
-      const content = document.getElementById('modal-content');
-      content.className = `bg-white rounded-2xl shadow-2xl w-full ${maxWidthClass} max-h-[92vh] overflow-y-auto border border-slate-200`;
-      content.innerHTML = html;
-      backdrop.classList.remove('hidden');
-      if (window.lucide) lucide.createIcons();
-    }
-
-    function closeModal() {
-      document.getElementById('modal-backdrop').classList.add('hidden');
-    }
-
     function normalizeShipmentItems(sh) {
       if (Array.isArray(sh.items) && sh.items.length > 0) return sh.items;
       return [{ item: sh.item || 'Luzon De Uno', quantity: Number(sh.quantity || 0), kgPerBag: Number(sh.kgPerBag || 0), pricePerKg: Number(sh.pricePerKg || 0) }];
@@ -775,6 +642,7 @@
     }
 
     function renderLogin() {
+      hideBioLockOverlay();
       document.getElementById('app').innerHTML = `
         <div class="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-emerald-950 via-emerald-900 to-slate-900">
           <div class="w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden border border-emerald-100">
@@ -797,7 +665,7 @@
               <button type="submit" class="w-full py-3.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl shadow-lg transition flex items-center justify-center gap-2">
                 <i data-lucide="log-in" class="w-4 h-4"></i> Sign In
               </button>
-              <button type="button" onclick="showBioLockOverlay(true)" class="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5">
+              <button type="button" onclick="showBioLockOverlay(false)" class="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5">
                 <i data-lucide="fingerprint" class="w-4 h-4 text-emerald-700"></i> Open Device Fingerprint Lock
               </button>
               <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200 text-xs text-slate-600">
@@ -851,7 +719,7 @@
               </nav>
             </div>
             <div class="space-y-2 pt-4 border-t border-emerald-900">
-              <button onclick="showBioLockOverlay(true)" class="w-full py-2 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-xs font-bold flex items-center justify-center gap-1.5"><i data-lucide="fingerprint" class="w-4 h-4"></i> Lock Device</button>
+              <button onclick="showBioLockOverlay(false)" class="w-full py-2 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-xs font-bold flex items-center justify-center gap-1.5"><i data-lucide="fingerprint" class="w-4 h-4"></i> Lock Device</button>
               <button onclick="logout()" class="w-full py-2 rounded-xl bg-emerald-900 hover:bg-red-600 text-xs font-bold">Sign Out</button>
             </div>
           </aside>
@@ -912,9 +780,9 @@
                 </label>
               </div>
               <div class="flex flex-wrap gap-2">
-                <button onclick="registerBiometric()" class="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold">👆 Register Fingerprint</button>
+                <button onclick="registerBiometric()" class="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold">Register Fingerprint</button>
                 <button onclick="removeBiometric()" class="px-4 py-2.5 rounded-xl bg-red-600 text-white text-xs font-bold">Remove Fingerprint</button>
-                <button onclick="showBioLockOverlay(true)" class="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold">Test Lock Screen</button>
+                <button onclick="showBioLockOverlay(false)" class="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold">Test Lock Screen</button>
               </div>
               <div class="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
                 <input id="bio-new-pin" type="password" inputmode="numeric" maxlength="6" placeholder="New PIN (4-6 digits)" class="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
@@ -926,12 +794,14 @@
       if (window.lucide) lucide.createIcons();
     }
 
-    loadDB();
-    startAutoSyncListeners();
-    renderLogin();
-    if (localStorage.getItem(BIO_CRED_KEY) && isBioLockEnabled()) {
-      showBioLockOverlay(true);
-    }
+    document.addEventListener('DOMContentLoaded', () => {
+      loadDB();
+      startAutoSyncListeners();
+      renderLogin();
+      if (localStorage.getItem(BIO_CRED_KEY) && isBioLockEnabled()) {
+        showBioLockOverlay(false);
+      }
+    });
   </script>
 </body>
 </html>
