@@ -1240,6 +1240,26 @@
       renderStaffDashboard();
     }
 
+    function acknowledgeWithdrawalNotice(id) {
+      const req = (db.withdrawalRequests || []).find(r => String(r.id) === String(id));
+      if (!req) return;
+      req.seenByStaff = true;
+      req.updatedAt = new Date().toISOString();
+      addLog('Cash Advance', 'REQUEST_SEEN', `${currentUser?.name || req.staffName} acknowledged ${req.status} cash advance (${formatPHP(req.amount)})`, true);
+      showToast('Cash advance update marked as seen!', 'success');
+      renderStaffDashboard();
+    }
+
+    function acknowledgeAbsentNotice(id) {
+      const req = (db.absentRequests || []).find(r => String(r.id) === String(id));
+      if (!req) return;
+      req.seenByStaff = true;
+      req.updatedAt = new Date().toISOString();
+      addLog('Attendance', 'ABSENT_SEEN', `${currentUser?.name || req.staffName} acknowledged ${req.status} absent request for ${req.date}`, true);
+      showToast('Absent/leave update marked as seen!', 'success');
+      renderStaffDashboard();
+    }
+
     function recalcReviewModal(cashCounted, digitalTotal, expenses) {
       const expected = Number(document.getElementById('dbk-rev-expected')?.value || 0);
       const variance = (Number(cashCounted || 0) + Number(digitalTotal || 0) + Number(expenses || 0)) - expected;
@@ -1917,6 +1937,21 @@
       const upcomingOffDuty = (db.offDutyNotices || []).filter(n => (n.staffId === staff.id || n.staffId === 'ALL') && (n.date || '') >= today).sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
       const myDaybook = (db.daybookEntries || []).map(normalizeDaybookEntry).filter(d => d.staffId === staff.id).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0));
       const unreadDaybookReviews = myDaybook.filter(d => (d.status === 'Approved' || d.status === 'Rejected') && !d.seenByStaff);
+
+      const myWithdrawals = (db.withdrawalRequests || []).filter(r => r.staffId === staff.id).sort((a, b) => Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0));
+      const unreadWithdrawals = myWithdrawals.filter(r => (r.status === 'Approved' || r.status === 'Rejected') && !r.seenByStaff);
+      const myAbsents = (db.absentRequests || []).filter(r => r.staffId === staff.id).sort((a, b) => Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0));
+      const unreadAbsents = myAbsents.filter(r => (r.status === 'Approved' || r.status === 'Rejected') && !r.seenByStaff);
+
+      const countByStatus = (arr) => ({
+        pending: arr.filter(x => (x.status || 'Pending') === 'Pending').length,
+        approved: arr.filter(x => x.status === 'Approved').length,
+        rejected: arr.filter(x => x.status === 'Rejected').length
+      });
+      const wdCount = countByStatus(myWithdrawals);
+      const absCount = countByStatus(myAbsents);
+      const dbkCount = countByStatus(myDaybook);
+
       const myTimeLogs = p.attendanceLogs.slice().reverse();
 
       document.getElementById('app').innerHTML = `
@@ -1931,6 +1966,48 @@
             </div>
           </header>
           <main class="flex-1 max-w-3xl w-full mx-auto p-4 sm:p-6 space-y-5">
+
+            ${(unreadWithdrawals.length > 0 || unreadAbsents.length > 0) ? `
+              <section class="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-5 border-2 border-amber-400 shadow-xl space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400 text-amber-950 text-xs font-black uppercase tracking-wider"><i data-lucide="bell-ring" class="w-3.5 h-3.5"></i> Request Status Update</div>
+                  <span class="text-xs font-bold text-amber-200">${unreadWithdrawals.length + unreadAbsents.length} new update(s)</span>
+                </div>
+                <div class="space-y-2.5">
+                  ${unreadWithdrawals.map(r => {
+                    const isApp = r.status === 'Approved';
+                    return `
+                      <div class="rounded-2xl p-4 ${isApp ? 'bg-emerald-500/15 border border-emerald-300/40' : 'bg-rose-500/20 border border-rose-400/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="space-y-1">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isApp ? 'bg-emerald-400 text-emerald-950' : 'bg-rose-500 text-white'}">${escapeHtml(r.status)}</span>
+                            <span class="font-black text-sm">Cash Advance (Vale) • ${formatPHP(r.amount)}</span>
+                          </div>
+                          <p class="text-xs text-slate-200">Date: <strong>${escapeHtml(r.date)}</strong>${r.note ? ` • Note: <strong>${escapeHtml(r.note)}</strong>` : ''}</p>
+                        </div>
+                        <button onclick="acknowledgeWithdrawalNotice('${r.id}')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-amber-100 text-slate-900 text-xs font-black shrink-0 inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>
+                      </div>
+                    `;
+                  }).join('')}
+                  ${unreadAbsents.map(r => {
+                    const isApp = r.status === 'Approved';
+                    return `
+                      <div class="rounded-2xl p-4 ${isApp ? 'bg-emerald-500/15 border border-emerald-300/40' : 'bg-rose-500/20 border border-rose-400/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="space-y-1">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isApp ? 'bg-emerald-400 text-emerald-950' : 'bg-rose-500 text-white'}">${escapeHtml(r.status)}</span>
+                            <span class="font-black text-sm">Absent / Leave • ${escapeHtml(r.date)}</span>
+                          </div>
+                          <p class="text-xs text-slate-200">Reason: <strong>${escapeHtml(r.reason || '-')}</strong></p>
+                        </div>
+                        <button onclick="acknowledgeAbsentNotice('${r.id}')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-amber-100 text-slate-900 text-xs font-black shrink-0 inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              </section>
+            ` : ''}
+
             ${unreadDaybookReviews.length > 0 ? `
               <section class="rounded-3xl bg-gradient-to-br from-emerald-950 via-slate-900 to-emerald-900 text-white p-5 border-2 border-emerald-400 shadow-xl space-y-3">
                 <div class="flex items-center justify-between gap-2">
@@ -1990,6 +2067,33 @@
                 </div>
               </section>
             ` : ''}
+
+            <section class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                <p class="text-[11px] font-bold uppercase text-amber-700 flex items-center gap-1.5"><i data-lucide="hand-coins" class="w-3.5 h-3.5"></i> Cash Advance / Vale</p>
+                <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
+                  <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${wdCount.pending} Pending</span>
+                  <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${wdCount.approved} Approved</span>
+                  ${wdCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${wdCount.rejected} Rejected</span>` : ''}
+                </div>
+              </div>
+              <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                <p class="text-[11px] font-bold uppercase text-rose-700 flex items-center gap-1.5"><i data-lucide="calendar-x" class="w-3.5 h-3.5"></i> Absent / Leave</p>
+                <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
+                  <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${absCount.pending} Pending</span>
+                  <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${absCount.approved} Approved</span>
+                  ${absCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${absCount.rejected} Rejected</span>` : ''}
+                </div>
+              </div>
+              <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                <p class="text-[11px] font-bold uppercase text-emerald-700 flex items-center gap-1.5"><i data-lucide="book-open-check" class="w-3.5 h-3.5"></i> Daybook Status</p>
+                <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
+                  <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${dbkCount.pending} Pending</span>
+                  <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${dbkCount.approved} Approved</span>
+                  ${dbkCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${dbkCount.rejected} Rejected</span>` : ''}
+                </div>
+              </div>
+            </section>
 
             <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
               <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -2067,6 +2171,42 @@
               </div>
             </section>
 
+            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                <h2 class="font-bold text-slate-800 text-sm flex items-center gap-1.5"><i data-lucide="hand-coins" class="w-4 h-4 text-amber-600"></i> My Cash Advance (Vale) Requests</h2>
+                <span class="text-xs text-slate-400 font-semibold">${myWithdrawals.length} request(s)</span>
+              </div>
+              <div class="overflow-x-auto max-h-56 overflow-y-auto">
+                <table class="w-full text-sm">
+                  <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-right px-4 py-2.5">Amount</th><th class="text-left px-4 py-2.5">Note</th><th class="text-center px-4 py-2.5">Status</th></tr></thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${myWithdrawals.length === 0 ? '<tr><td colspan="4" class="px-4 py-6 text-center text-slate-400 text-xs">No cash advance requests yet.</td></tr>' : myWithdrawals.map(r => {
+                      const cls = r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800';
+                      return `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(r.date)}</td><td class="px-4 py-2.5 text-right font-black text-amber-700">${formatPHP(r.amount)}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(r.note || '-')}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${cls}">${escapeHtml(r.status || 'Pending')}</span></td></tr>`;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                <h2 class="font-bold text-slate-800 text-sm flex items-center gap-1.5"><i data-lucide="calendar-x" class="w-4 h-4 text-rose-600"></i> My Absent / Leave Requests</h2>
+                <span class="text-xs text-slate-400 font-semibold">${myAbsents.length} request(s)</span>
+              </div>
+              <div class="overflow-x-auto max-h-56 overflow-y-auto">
+                <table class="w-full text-sm">
+                  <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Reason</th><th class="text-center px-4 py-2.5">Status</th></tr></thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${myAbsents.length === 0 ? '<tr><td colspan="3" class="px-4 py-6 text-center text-slate-400 text-xs">No absent/leave requests yet.</td></tr>' : myAbsents.map(r => {
+                      const cls = r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800';
+                      return `<tr><td class="px-4 py-2.5 whitespace-nowrap font-bold">${escapeHtml(r.date)}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(r.reason || '-')}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${cls}">${escapeHtml(r.status || 'Pending')}</span></td></tr>`;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
             <section class="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div class="bg-white rounded-2xl p-4 border border-slate-200"><p class="text-[11px] font-bold uppercase text-slate-400">Days Present</p><p class="text-xl font-extrabold text-slate-800 mt-1">${p.presentDays} <span class="text-xs font-normal text-slate-400">Full</span></p><p class="text-[11px] text-amber-600 font-semibold">${p.halfDays} Half Day</p></div>
               <div class="bg-white rounded-2xl p-4 border border-slate-200"><p class="text-[11px] font-bold uppercase text-slate-400">Gross Pay</p><p class="text-xl font-extrabold text-emerald-700 mt-1">${formatPHP(p.grossPay)}</p></div>
@@ -2130,7 +2270,7 @@
         const note = document.getElementById('wd-note').value.trim();
         if (amount <= 0) return showToast('Please enter a valid amount.', 'error');
         const nowIso = new Date().toISOString();
-        db.withdrawalRequests.unshift({ id: uid('WDR'), date: todayStr(), staffId: staff.id, staffName: staff.name, amount, note, status: 'Pending', timestamp: nowIso, updatedAt: nowIso });
+        db.withdrawalRequests.unshift({ id: uid('WDR'), date: todayStr(), staffId: staff.id, staffName: staff.name, amount, note, status: 'Pending', seenByStaff: true, timestamp: nowIso, updatedAt: nowIso });
         addLog('Cash Advance', 'REQUEST', `${staff.name} requested cash advance of ${formatPHP(amount)}${note ? ` (${note})` : ''}`, true);
         closeModal();
         showToast('Cash advance request sent to Admin!', 'success');
@@ -2160,7 +2300,7 @@
         const reason = document.getElementById('abs-reason').value.trim();
         if (!date || reason.length < 5) return showToast('Please provide a valid reason (at least 5 characters).', 'error');
         const nowIso = new Date().toISOString();
-        db.absentRequests.unshift({ id: uid('ABS'), date, staffId: staff.id, staffName: staff.name, reason, status: 'Pending', adminNote: '', timestamp: nowIso, updatedAt: nowIso });
+        db.absentRequests.unshift({ id: uid('ABS'), date, staffId: staff.id, staffName: staff.name, reason, status: 'Pending', adminNote: '', seenByStaff: true, timestamp: nowIso, updatedAt: nowIso });
         addLog('Attendance', 'ABSENT_REQUEST', `${staff.name} requested absent on ${date}: ${reason}`, true);
         closeModal();
         showToast('Absent request sent for Admin approval!', 'success');
@@ -2176,6 +2316,7 @@
       req.processedBy = currentUser?.name || 'Admin';
       req.processedAt = nowIso;
       req.updatedAt = nowIso;
+      req.seenByStaff = false;
       db.bonusValeHistory.unshift({
         id: uid('BVH'),
         date: req.date || todayStr(),
@@ -2199,6 +2340,7 @@
       req.processedBy = currentUser?.name || 'Admin';
       req.processedAt = nowIso;
       req.updatedAt = nowIso;
+      req.seenByStaff = false;
       addLog('Cash Advance', 'REJECT', `Rejected ${req.staffName}'s cash advance of ${formatPHP(req.amount)}`, true);
       showToast('Cash advance request rejected.', 'warning');
       renderApp();
@@ -2220,6 +2362,7 @@
       req.processedBy = currentUser?.name || 'Admin';
       req.processedAt = nowIso;
       req.updatedAt = nowIso;
+      req.seenByStaff = false;
       setAttendanceEntry(req.date, req.staffId, {
         status: 'Absent',
         timeIn: '',
@@ -2239,6 +2382,7 @@
       req.processedBy = currentUser?.name || 'Admin';
       req.processedAt = nowIso;
       req.updatedAt = nowIso;
+      req.seenByStaff = false;
       addLog('Attendance', 'ABSENT_REJECT', `Rejected ${req.staffName}'s absent request on ${req.date}`, true);
       showToast('Absent request rejected.', 'warning');
       renderApp();
@@ -2982,7 +3126,7 @@
               <div><label class="text-xs font-bold text-slate-600">Username</label><input id="stf-user" type="text" required value="${usr ? escapeHtml(usr.username) : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
               <div><label class="text-xs font-bold text-slate-600">Password</label><input id="stf-pass" type="text" required value="${usr ? escapeHtml(usr.password) : '1234'}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
             </div>
-            <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save Staff</button></div>
+            <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save</button></div>
           </form>
         </div>
       `, 'max-w-md');
@@ -2992,39 +3136,48 @@
         const rate = Number(document.getElementById('stf-rate').value || 300);
         const username = document.getElementById('stf-user').value.trim().toLowerCase();
         const password = document.getElementById('stf-pass').value;
-        if (stf) { stf.name = name; stf.rate = rate; stf.username = username; if (usr) { usr.name = name; usr.username = username; usr.password = password; } addLog('Staff', 'EDIT', `Updated staff ${name}`); }
-        else { const id = uid('STF'); db.staff.push({ id, name, rate, active: true, username }); db.users.push({ id: `USR-${id}`, username, password, role: 'staff', name, staffId: id }); addLog('Staff', 'ADD', `Added staff ${name}`); }
+        if (stf) {
+          stf.name = name; stf.rate = rate; stf.username = username;
+          if (usr) { usr.name = name; usr.username = username; usr.password = password; }
+          else db.users.push({ id: `USR-${stf.id}`, username, password, role: 'staff', name, staffId: stf.id });
+          addLog('Staff', 'EDIT', `Updated staff ${name}`);
+        } else {
+          const id = uid('STF');
+          db.staff.push({ id, name, rate, active: true, username });
+          db.users.push({ id: `USR-${id}`, username, password, role: 'staff', name, staffId: id });
+          addLog('Staff', 'ADD', `Added staff ${name}`);
+        }
         saveDB(); closeModal(); showToast('Staff saved!', 'success'); renderActiveTab();
       });
     }
 
     function deleteStaff(id) {
-      const stf = db.staff.find(s => s.id === id);
-      if (!stf) return;
-      (db.users || []).filter(u => u.staffId === id).forEach(u => recordDeletedId('users', u.id));
+      const target = db.staff.find(s => s.id === id);
+      if (!target) return;
       recordDeletedId('staff', id);
+      db.users.filter(u => u.staffId === id).forEach(u => recordDeletedId('users', u.id));
       db.staff = db.staff.filter(s => s.id !== id);
       db.users = db.users.filter(u => u.staffId !== id);
-      addLog('Staff', 'DELETE', `Deleted staff ${stf.name}`, true);
-      showToast('Staff removed.', 'info');
+      addLog('Staff', 'DELETE', `Deleted staff ${target.name}`, true);
+      showToast('Staff deleted.', 'info');
       renderActiveTab();
     }
 
     function openBonusValeModal() {
       openModal(`
         <div class="p-6 space-y-4">
-          <div class="flex items-center justify-between border-b border-slate-100 pb-3"><h3 class="text-lg font-extrabold">Add Bonus or Vale</h3><button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button></div>
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3"><h3 class="text-lg font-extrabold">Add Bonus / Vale</h3><button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button></div>
           <form id="bv-form" class="space-y-4">
             <div class="grid grid-cols-2 gap-3">
+              <div><label class="text-xs font-bold text-slate-600">Date</label><input id="bv-date" type="date" required value="${todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
               <div><label class="text-xs font-bold text-slate-600">Staff</label><select id="bv-staff" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">${db.staff.map(s => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('')}</select></div>
-              <div><label class="text-xs font-bold text-slate-600">Type</label><select id="bv-type" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"><option value="Bonus">Bonus (+)</option><option value="Vale">Vale (-)</option></select></div>
             </div>
             <div class="grid grid-cols-2 gap-3">
-              <div><label class="text-xs font-bold text-slate-600">Date</label><input id="bv-date" type="date" required value="${todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+              <div><label class="text-xs font-bold text-slate-600">Type</label><select id="bv-type" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"><option value="Bonus">Bonus (+)</option><option value="Vale">Vale / Cash Advance (-)</option></select></div>
               <div><label class="text-xs font-bold text-slate-600">Amount (₱)</label><input id="bv-amt" type="number" min="1" step="0.01" required class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" /></div>
             </div>
             <div><label class="text-xs font-bold text-slate-600">Note</label><input id="bv-note" type="text" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-            <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save</button></div>
+            <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save Record</button></div>
           </form>
         </div>
       `, 'max-w-md');
@@ -3032,63 +3185,53 @@
         e.preventDefault();
         const staffId = document.getElementById('bv-staff').value;
         const stf = db.staff.find(s => s.id === staffId);
-        const type = document.getElementById('bv-type').value;
-        const amount = Number(document.getElementById('bv-amt').value || 0);
-        const date = document.getElementById('bv-date').value;
-        const note = document.getElementById('bv-note').value.trim();
-        db.bonusValeHistory.unshift({ id: uid('BVH'), date, staffId, staffName: stf ? stf.name : 'Unknown', type, amount, note, timestamp: new Date().toISOString() });
-        addLog('Payroll', 'BONUS_VALE', `${type} ${formatPHP(amount)} for ${stf?.name}`);
-        saveDB(); closeModal(); showToast(`${type} recorded!`, 'success'); renderActiveTab();
+        const rec = { id: uid('BVH'), date: document.getElementById('bv-date').value, staffId, staffName: stf ? stf.name : 'Unknown', type: document.getElementById('bv-type').value, amount: Number(document.getElementById('bv-amt').value || 0), note: document.getElementById('bv-note').value.trim(), timestamp: new Date().toISOString() };
+        db.bonusValeHistory.unshift(rec);
+        addLog('Payroll', 'BONUS_VALE', `${rec.type} ${formatPHP(rec.amount)} for ${rec.staffName}`);
+        saveDB(); closeModal(); showToast('Saved!', 'success'); renderActiveTab();
       });
     }
 
     function openPayslipModal(staffId) {
-      const stf = db.staff.find(s => s.id === staffId);
-      if (!stf) return;
-      const p = calcStaffPayroll(stf, payrollStart, payrollEnd);
+      const staff = db.staff.find(s => s.id === staffId);
+      if (!staff) return;
+      const p = calcStaffPayroll(staff, payrollStart, payrollEnd);
       openModal(`
-        <div class="p-6 space-y-5">
-          <div id="printable-payslip" class="space-y-4">
-            <div class="flex items-start justify-between border-b border-slate-200 pb-4"><div><h3 class="text-xl font-black text-emerald-900">J&amp;R Vegetables and Spices Store</h3><p class="text-xs text-slate-500">Staff Payslip • ${payrollStart} to ${payrollEnd}</p></div><span class="px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold">SUMMARY</span></div>
-            <div class="grid grid-cols-2 gap-4 text-sm bg-slate-50 p-4 rounded-xl"><div><p class="text-xs text-slate-400">Employee</p><p class="font-bold">${escapeHtml(stf.name)}</p></div><div><p class="text-xs text-slate-400">Daily Rate</p><p class="font-bold">${formatPHP(stf.rate)}/day</p></div><div><p class="text-xs text-slate-400">Full Days</p><p class="font-bold">${p.presentDays}</p></div><div><p class="text-xs text-slate-400">Half Days</p><p class="font-bold">${p.halfDays}</p></div></div>
-            <div class="space-y-2 text-sm border-t border-b border-slate-200 py-3"><div class="flex justify-between"><span>Gross Pay</span><span class="font-bold">${formatPHP(p.grossPay)}</span></div><div class="flex justify-between text-emerald-700"><span>Bonus (+)</span><span class="font-bold">+${formatPHP(p.totalBonus)}</span></div><div class="flex justify-between text-red-600"><span>Vale (-)</span><span class="font-bold">-${formatPHP(p.totalVale)}</span></div></div>
-            <div class="flex justify-between items-center bg-emerald-900 text-white p-4 rounded-xl"><span class="font-bold uppercase text-sm">Net Take-Home Pay</span><span class="text-2xl font-black">${formatPHP(p.netPay)}</span></div>
+        <div id="printable-payslip" class="p-6 sm:p-8 space-y-5">
+          <div class="text-center border-b border-slate-200 pb-4"><h3 class="text-xl font-extrabold text-slate-900">J&amp;R Vegetables and Spices Store</h3><p class="text-xs text-slate-500">PAYSLIP • ${payrollStart} to ${payrollEnd}</p></div>
+          <div class="grid grid-cols-2 gap-3 text-sm"><div><p class="text-xs text-slate-400 font-bold uppercase">Employee</p><p class="font-extrabold text-slate-900">${escapeHtml(staff.name)}</p></div><div class="text-right"><p class="text-xs text-slate-400 font-bold uppercase">Daily Rate</p><p class="font-bold text-slate-800">${formatPHP(staff.rate)} / day</p></div></div>
+          <div class="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-2 text-sm">
+            <div class="flex justify-between"><span>Present (${p.presentDays} day/s)</span><span class="font-semibold">${formatPHP(p.presentDays * p.rate)}</span></div>
+            <div class="flex justify-between"><span>Half Day (${p.halfDays} day/s)</span><span class="font-semibold">${formatPHP(p.halfDays * p.rate * 0.5)}</span></div>
+            <div class="flex justify-between text-emerald-700"><span>Total Bonus</span><span class="font-bold">+${formatPHP(p.totalBonus)}</span></div>
+            <div class="flex justify-between text-red-600"><span>Total Vale</span><span class="font-bold">-${formatPHP(p.totalVale)}</span></div>
+            <div class="flex justify-between border-t border-slate-300 pt-2 text-base font-black text-emerald-900"><span>NET PAY</span><span>${formatPHP(p.netPay)}</span></div>
           </div>
           <div class="flex justify-end gap-2 no-print"><button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Close</button><button onclick="window.print()" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold flex items-center gap-1.5"><i data-lucide="printer" class="w-4 h-4"></i> Print</button></div>
         </div>
       `, 'max-w-lg');
     }
 
-    function scheduleLogsRender() {
-      if (logSearchRaf) cancelAnimationFrame(logSearchRaf);
-      logSearchRaf = requestAnimationFrame(() => {
-        const tbody = document.getElementById('audit-logs-tbody');
-        const countEl = document.getElementById('audit-logs-count');
-        if (!tbody) return;
-        const filtered = (db.logs || []).filter(l => {
-          const mm = logModuleFilter === 'ALL' || l.module === logModuleFilter;
-          const q = logSearch.trim().toLowerCase();
-          return mm && (!q || `${l.user} ${l.module} ${l.action} ${l.details}`.toLowerCase().includes(q));
-        });
-        if (countEl) countEl.textContent = `${filtered.length} log(s)`;
-        tbody.innerHTML = filtered.length === 0
-          ? '<tr><td colspan="5" class="px-4 py-8 text-center text-slate-400">No audit logs match filter.</td></tr>'
-          : filtered.map(l => `<tr><td class="px-4 py-2.5 text-xs text-slate-500 whitespace-nowrap">${new Date(l.timestamp).toLocaleString()}</td><td class="px-4 py-2.5 text-xs font-semibold whitespace-nowrap">${escapeHtml(l.user)}</td><td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">${escapeHtml(l.module)}</span></td><td class="px-4 py-2.5 text-xs font-bold text-emerald-800 whitespace-nowrap">${escapeHtml(l.action)}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(l.details)}</td></tr>`).join('');
-      });
-    }
-
     function renderLogsTab(container) {
-      const modules = ['ALL', ...new Set((db.logs || []).map(l => l.module))];
-      const filtered = (db.logs || []).filter(l => (logModuleFilter === 'ALL' || l.module === logModuleFilter) && (!logSearch.trim() || `${l.user} ${l.module} ${l.action} ${l.details}`.toLowerCase().includes(logSearch.trim().toLowerCase())));
+      const modules = ['ALL', ...Array.from(new Set(db.logs.map(l => l.module)))];
+      const filtered = db.logs.filter(l => {
+        const matchMod = logModuleFilter === 'ALL' || l.module === logModuleFilter;
+        const q = logSearch.trim().toLowerCase();
+        const matchQ = !q || (l.details || '').toLowerCase().includes(q) || (l.user || '').toLowerCase().includes(q) || (l.action || '').toLowerCase().includes(q);
+        return matchMod && matchQ;
+      });
       container.innerHTML = `
         <div class="space-y-6">
-          <div class="flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-2xl font-extrabold text-slate-900">Audit Logs</h2><p class="text-sm text-slate-500">Complete activity trail across the store.</p></div><span id="audit-logs-count" class="text-xs font-bold text-slate-400">${filtered.length} log(s)</span></div>
-          <div class="flex flex-wrap gap-3 bg-white p-4 rounded-2xl border border-slate-200"><input type="text" value="${escapeHtml(logSearch)}" placeholder="Search logs..." oninput="logSearch=this.value; scheduleLogsRender();" class="flex-1 min-w-[200px] px-3.5 py-2 rounded-xl border border-slate-200 text-sm" /><select onchange="logModuleFilter=this.value; scheduleLogsRender();" class="px-3.5 py-2 rounded-xl border border-slate-200 text-sm bg-white">${modules.map(m => `<option value="${m}" ${logModuleFilter === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
+          <div><h2 class="text-2xl font-extrabold text-slate-900">Audit Logs</h2><p class="text-sm text-slate-500">Traceable activity across Daybook approvals, Cash Audits, Requests, Shipments &amp; Staff.</p></div>
+          <div class="flex flex-wrap items-center gap-3 bg-white p-4 rounded-2xl border border-slate-200">
+            <input id="log-search-input" type="text" value="${escapeHtml(logSearch)}" placeholder="Search logs..." oninput="logSearch=this.value; if(logSearchRaf) cancelAnimationFrame(logSearchRaf); logSearchRaf=requestAnimationFrame(() => updateLogsTableBody());" class="flex-1 min-w-[200px] px-3.5 py-2 rounded-xl border border-slate-200 text-sm" />
+            <select onchange="logModuleFilter=this.value; updateLogsTableBody();" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-semibold">${modules.map(m => `<option value="${m}" ${logModuleFilter === m ? 'selected' : ''}>${m}</option>`).join('')}</select>
+          </div>
           <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="overflow-x-auto max-h-[540px] overflow-y-auto">
+            <div class="overflow-x-auto max-h-[60vh] overflow-y-auto">
               <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-3">Timestamp</th><th class="text-left px-4 py-3">User</th><th class="text-left px-4 py-3">Module</th><th class="text-left px-4 py-3">Action</th><th class="text-left px-4 py-3">Details</th></tr></thead>
-                <tbody id="audit-logs-tbody" class="divide-y divide-slate-100">${filtered.length === 0 ? '<tr><td colspan="5" class="px-4 py-8 text-center text-slate-400">No audit logs match filter.</td></tr>' : filtered.map(l => `<tr><td class="px-4 py-2.5 text-xs text-slate-500 whitespace-nowrap">${new Date(l.timestamp).toLocaleString()}</td><td class="px-4 py-2.5 text-xs font-semibold whitespace-nowrap">${escapeHtml(l.user)}</td><td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">${escapeHtml(l.module)}</span></td><td class="px-4 py-2.5 text-xs font-bold text-emerald-800 whitespace-nowrap">${escapeHtml(l.action)}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(l.details)}</td></tr>`).join('')}</tbody>
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0 border-b border-slate-100"><tr><th class="text-left px-4 py-3">Timestamp</th><th class="text-left px-4 py-3">User</th><th class="text-left px-4 py-3">Module</th><th class="text-left px-4 py-3">Action</th><th class="text-left px-4 py-3">Details</th></tr></thead>
+                <tbody id="logs-tbody" class="divide-y divide-slate-100">${renderLogRowsHtml(filtered)}</tbody>
               </table>
             </div>
           </div>
@@ -3096,295 +3239,166 @@
       `;
     }
 
-    const GAS_SCRIPT_CODE = `function doGet(e) {
-  const props = PropertiesService.getScriptProperties();
-  const raw = props.getProperty('JR_STORE_V2');
-  const delRaw = props.getProperty('JR_DELETED_V2');
-  const updatedAt = props.getProperty('JR_STORE_UPDATED_AT') || '';
-  let deletedIds = {};
-  try { deletedIds = delRaw ? JSON.parse(delRaw) : {}; } catch (_) { deletedIds = {}; }
-  if (!raw) {
-    return ContentService.createTextOutput(JSON.stringify({ ok: true, empty: true, deletedIds, updatedAt }))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-  try {
-    const parsed = JSON.parse(raw);
-    const data = parsed && parsed.data ? parsed.data : parsed;
-    return ContentService.createTextOutput(JSON.stringify({
-      ok: true,
-      updatedAt: parsed?.updatedAt || updatedAt,
-      deletedIds,
-      data
-    })).setMimeType(ContentService.MimeType.JSON);
-  } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: err.message }))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-}
+    function renderLogRowsHtml(rows) {
+      return rows.map(l => `<tr><td class="px-4 py-2.5 whitespace-nowrap text-xs text-slate-500">${new Date(l.timestamp).toLocaleString()}</td><td class="px-4 py-2.5 whitespace-nowrap font-semibold text-xs">${escapeHtml(l.user)}</td><td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">${escapeHtml(l.module)}</span></td><td class="px-4 py-2.5 text-xs font-bold text-emerald-700">${escapeHtml(l.action)}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(l.details)}</td></tr>`).join('');
+    }
 
+    function updateLogsTableBody() {
+      const tbody = document.getElementById('logs-tbody');
+      if (!tbody) return renderActiveTab();
+      const filtered = db.logs.filter(l => {
+        const matchMod = logModuleFilter === 'ALL' || l.module === logModuleFilter;
+        const q = logSearch.trim().toLowerCase();
+        const matchQ = !q || (l.details || '').toLowerCase().includes(q) || (l.user || '').toLowerCase().includes(q) || (l.action || '').toLowerCase().includes(q);
+        return matchMod && matchQ;
+      });
+      tbody.innerHTML = renderLogRowsHtml(filtered);
+    }
+
+    function renderBackupTab(container) {
+      const gasTemplateCode = `// Google Apps Script Web App for J&R Vegetables and Spices Store
+const FILE_NAME = 'jr_store_db.json';
+const TOMBSTONE_MAX_MS = 180 * 24 * 60 * 60 * 1000;
+function getOrCreateFile() {
+  const files = DriveApp.getFilesByName(FILE_NAME);
+  if (files.hasNext()) return files.next();
+  return DriveApp.createFile(FILE_NAME, JSON.stringify({ updatedAt: new Date().toISOString(), deletedIds: {}, data: null }));
+}
+function mergeTombstones(arrA, arrB) {
+  const now = Date.now(), map = {};
+  [...(Array.isArray(arrA) ? arrA : []), ...(Array.isArray(arrB) ? arrB : [])].forEach(x => {
+    if (!x) return;
+    const id = typeof x === 'string' ? x : String(x.id || '');
+    const deletedAt = typeof x === 'string' ? new Date(now).toISOString() : (x.deletedAt || new Date(now).toISOString());
+    if (!id) return;
+    const ts = Date.parse(deletedAt);
+    if (!isNaN(ts) && (now - ts) > TOMBSTONE_MAX_MS) return;
+    map[id] = { id, deletedAt };
+  });
+  return Object.values(map).slice(-500);
+}
+function mergeByIdSmart(serverArr, incomingArr, deletedSet) {
+  const map = {};
+  const tsOf = x => Date.parse(x?.processedAt || x?.updatedAt || x?.timestamp || '') || 0;
+  [...(Array.isArray(serverArr) ? serverArr : []), ...(Array.isArray(incomingArr) ? incomingArr : [])].forEach(x => {
+    if (!x || !x.id) return;
+    const k = String(x.id);
+    if (deletedSet[k]) return;
+    const prev = map[k];
+    if (!prev) { map[k] = x; return; }
+    const pDone = prev.status && prev.status !== 'Pending';
+    const xDone = x.status && x.status !== 'Pending';
+    if (xDone && !pDone) { map[k] = Object.assign({}, prev, x); return; }
+    if (pDone && !xDone) { map[k] = Object.assign({}, x, prev, { seenByStaff: Boolean(prev.seenByStaff || x.seenByStaff) }); return; }
+    map[k] = tsOf(x) >= tsOf(prev)
+      ? Object.assign({}, prev, x, { seenByStaff: Boolean(prev.seenByStaff || x.seenByStaff) })
+      : Object.assign({}, x, prev, { seenByStaff: Boolean(prev.seenByStaff || x.seenByStaff) });
+  });
+  return Object.values(map);
+}
+function mergeOffDuty(serverArr, incomingArr, deletedSet) {
+  const base = mergeByIdSmart(serverArr, incomingArr, deletedSet);
+  return base.map(n => {
+    const s = (Array.isArray(serverArr) ? serverArr : []).find(x => String(x.id) === String(n.id));
+    const inc = (Array.isArray(incomingArr) ? incomingArr : []).find(x => String(x.id) === String(n.id));
+    const ack = Array.from(new Set([...(s?.acknowledgedBy || []), ...(inc?.acknowledgedBy || []), ...(n.acknowledgedBy || [])]));
+    return Object.assign({}, n, { acknowledgedBy: ack });
+  });
+}
+function doGet() {
+  const raw = getOrCreateFile().getBlob().getDataAsString() || '{}';
+  return ContentService.createTextOutput(raw).setMimeType(ContentService.MimeType.JSON);
+}
 function doPost(e) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    const props = PropertiesService.getScriptProperties();
+    const file = getOrCreateFile();
     const body = JSON.parse(e.postData.contents || '{}');
-    const incomingData = body && body.data ? body.data : body;
-    const updatedAt = body.updatedAt || new Date().toISOString();
-    const TOMBSTONE_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
-
-    function normDelList(arr) {
-      const now = Date.now();
-      const map = new Map();
-      (Array.isArray(arr) ? arr : []).forEach(entry => {
-        if (!entry) return;
-        if (typeof entry === 'string') { map.set(entry, { id: entry, deletedAt: new Date(now).toISOString() }); return; }
-        if (entry.id) {
-          const iso = entry.deletedAt || new Date(now).toISOString();
-          const ts = Date.parse(iso);
-          if (!isNaN(ts) && (now - ts) > TOMBSTONE_MAX_AGE_MS) return;
-          map.set(String(entry.id), { id: String(entry.id), deletedAt: iso });
-        }
-      });
-      return Array.from(map.values()).slice(-500);
-    }
-
+    const incoming = body.data && typeof body.data === 'object' ? body.data : body;
+    const prevRaw = JSON.parse(file.getBlob().getDataAsString() || '{}');
+    const prev = prevRaw.data && typeof prevRaw.data === 'object' ? prevRaw.data : {};
     const keys = ['staff','users','shipments','stockMovements','cashAudits','daybookEntries','bonusValeHistory','withdrawalRequests','absentRequests','offDutyNotices','logs'];
-    let prevDel = {};
-    try { prevDel = JSON.parse(props.getProperty('JR_DELETED_V2') || '{}'); } catch (_) {}
-    const incDel = incomingData?.deletedIds || {};
     const mergedDel = {};
-    keys.forEach(k => { mergedDel[k] = normDelList([].concat(prevDel[k] || [], incDel[k] || [])); });
-    props.setProperty('JR_DELETED_V2', JSON.stringify(mergedDel));
-
-    function getTs(x) {
-      if (!x || typeof x !== 'object') return 0;
-      const t = Date.parse(x.processedAt || x.updatedAt || x.timestamp || '');
-      return isNaN(t) ? 0 : t;
-    }
-
-    function mergeArrays(prevArr, nextArr, delList, smartStatus) {
-      const delSet = new Set((delList || []).map(d => typeof d === 'string' ? d : String(d.id || '')));
-      const map = new Map();
-      const upsert = (x) => {
-        if (!x || !x.id) return;
-        const k = String(x.id);
-        if (delSet.has(k)) return;
-        const prev = map.get(k);
-        if (!prev) { map.set(k, x); return; }
-        if (smartStatus) {
-          const prevProc = prev.status && prev.status !== 'Pending';
-          const nextProc = x.status && x.status !== 'Pending';
-          if (nextProc && !prevProc) {
-            map.set(k, Object.assign({}, prev, x, {
-              expectedCollection: x.expectedCollection !== undefined ? x.expectedCollection : prev.expectedCollection,
-              variance: x.variance !== undefined ? x.variance : prev.variance
-            }));
-            return;
-          }
-          if (prevProc && !nextProc) {
-            map.set(k, Object.assign({}, x, prev, { seenByStaff: Boolean(prev.seenByStaff || x.seenByStaff) }));
-            return;
-          }
-        }
-        map.set(k, getTs(x) >= getTs(prev)
-          ? Object.assign({}, prev, x, { seenByStaff: Boolean(prev.seenByStaff || x.seenByStaff) })
-          : Object.assign({}, x, prev, { seenByStaff: Boolean(prev.seenByStaff || x.seenByStaff) }));
-      };
-      (Array.isArray(prevArr) ? prevArr : []).forEach(upsert);
-      (Array.isArray(nextArr) ? nextArr : []).forEach(upsert);
-      return Array.from(map.values());
-    }
-
-    let prevStore = null;
-    try {
-      const rawPrev = props.getProperty('JR_STORE_V2');
-      if (rawPrev) {
-        const parsedPrev = JSON.parse(rawPrev);
-        prevStore = parsedPrev && parsedPrev.data ? parsedPrev.data : parsedPrev;
-      }
-    } catch (_) {}
-
-    let mergedStore = incomingData;
-    if (prevStore && incomingData && Array.isArray(incomingData.staff)) {
-      const mergedAtt = Object.assign({}, prevStore.attendance || {});
-      const incAtt = incomingData.attendance || {};
-      Object.keys(incAtt).forEach(dt => {
-        mergedAtt[dt] = Object.assign({}, mergedAtt[dt] || {}, incAtt[dt] || {});
-      });
-
-      const mergedNotices = mergeArrays(prevStore.offDutyNotices, incomingData.offDutyNotices, mergedDel.offDutyNotices, false).map(n => {
-        const p = (prevStore.offDutyNotices || []).find(x => String(x.id) === String(n.id));
-        const q = (incomingData.offDutyNotices || []).find(x => String(x.id) === String(n.id));
-        const ack = {};
-        [].concat(p?.acknowledgedBy || [], q?.acknowledgedBy || [], n?.acknowledgedBy || []).forEach(id => { if (id) ack[id] = true; });
-        return Object.assign({}, n, { acknowledgedBy: Object.keys(ack) });
-      });
-
-      mergedStore = Object.assign({}, prevStore, incomingData, {
-        staff: mergeArrays(prevStore.staff, incomingData.staff, mergedDel.staff, false),
-        users: mergeArrays(prevStore.users, incomingData.users, mergedDel.users, false),
-        shipments: mergeArrays(prevStore.shipments, incomingData.shipments, mergedDel.shipments, false),
-        stockMovements: mergeArrays(prevStore.stockMovements, incomingData.stockMovements, mergedDel.stockMovements, false),
-        cashAudits: mergeArrays(prevStore.cashAudits, incomingData.cashAudits, mergedDel.cashAudits, true),
-        daybookEntries: mergeArrays(prevStore.daybookEntries, incomingData.daybookEntries, mergedDel.daybookEntries, true),
-        bonusValeHistory: mergeArrays(prevStore.bonusValeHistory, incomingData.bonusValeHistory, mergedDel.bonusValeHistory, false),
-        withdrawalRequests: mergeArrays(prevStore.withdrawalRequests, incomingData.withdrawalRequests, mergedDel.withdrawalRequests, true),
-        absentRequests: mergeArrays(prevStore.absentRequests, incomingData.absentRequests, mergedDel.absentRequests, true),
-        offDutyNotices: mergedNotices,
-        logs: mergeArrays(prevStore.logs, incomingData.logs, mergedDel.logs, false).slice(0, 250),
-        attendance: mergedAtt,
-        deletedIds: mergedDel,
-        settings: Object.assign({}, prevStore.settings || {}, incomingData.settings || {}, { lastSync: updatedAt })
-      });
-    }
-
-    const storedPayload = { updatedAt, data: mergedStore, deletedIds: mergedDel };
-    props.setProperty('JR_STORE_V2', JSON.stringify(storedPayload));
-    props.setProperty('JR_STORE_UPDATED_AT', updatedAt);
-
-    return ContentService.createTextOutput(JSON.stringify({ ok: true, updatedAt, deletedIds: mergedDel }))
-      .setMimeType(ContentService.MimeType.JSON);
+    const delSets = {};
+    keys.forEach(k => {
+      mergedDel[k] = mergeTombstones(prev.deletedIds?.[k] || prevRaw.deletedIds?.[k], incoming.deletedIds?.[k]);
+      delSets[k] = {};
+      mergedDel[k].forEach(d => { delSets[k][String(d.id)] = true; });
+    });
+    const merged = Object.assign({}, prev, incoming);
+    keys.forEach(k => {
+      if (k === 'offDutyNotices') merged[k] = mergeOffDuty(prev[k], incoming[k], delSets[k]);
+      else merged[k] = mergeByIdSmart(prev[k], incoming[k], delSets[k]);
+    });
+    merged.logs = (merged.logs || []).slice(0, 300);
+    merged.deletedIds = mergedDel;
+    const att = Object.assign({}, prev.attendance || {});
+    Object.keys(incoming.attendance || {}).forEach(dt => {
+      att[dt] = Object.assign({}, att[dt] || {}, incoming.attendance[dt] || {});
+    });
+    merged.attendance = att;
+    const out = { ok: true, updatedAt: new Date().toISOString(), deletedIds: mergedDel, data: merged };
+    file.setContent(JSON.stringify(out));
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, updatedAt: out.updatedAt, deletedIds: mergedDel })).setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: err.message }))
-      .setMimeType(ContentService.MimeType.JSON);
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
   } finally {
     lock.releaseLock();
   }
 }`;
 
-    function renderBackupTab(container) {
-      const lastSync = db.settings?.lastSync ? new Date(db.settings.lastSync).toLocaleString() : 'Never';
       container.innerHTML = `
         <div class="space-y-6">
           <div class="flex flex-wrap items-center justify-between gap-3">
-            <div><h2 class="text-2xl font-extrabold text-slate-900">Backup &amp; Cloud Sync</h2><p class="text-sm text-slate-500">Auto-syncs movements across devices with smart merge &amp; delete sync.</p></div>
-            <div class="flex items-center gap-2"><span class="cloud-sync-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600">Idle</span><span class="text-xs text-slate-500">Last: <strong class="cloud-last-sync-text">${escapeHtml(lastSync)}</strong></span></div>
+            <div><h2 class="text-2xl font-extrabold text-slate-900">Backup, Restore &amp; Cloud Sync</h2><p class="text-sm text-slate-500">Multi-device sync with soft-delete tombstones &amp; smart status merging.</p></div>
+            <span class="cloud-sync-badge"></span>
           </div>
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <button onclick="exportJSON()" class="bg-white hover:bg-emerald-50 border border-slate-200 rounded-2xl p-5 text-left shadow-sm transition"><i data-lucide="download" class="w-6 h-6 text-emerald-700 mb-2"></i><p class="font-bold text-slate-800">Export JSON Backup</p><p class="text-xs text-slate-500 mt-0.5">Download full store snapshot.</p></button>
-            <label class="bg-white hover:bg-emerald-50 border border-slate-200 rounded-2xl p-5 text-left shadow-sm transition cursor-pointer"><i data-lucide="upload" class="w-6 h-6 text-blue-600 mb-2"></i><p class="font-bold text-slate-800">Import JSON Backup</p><p class="text-xs text-slate-500 mt-0.5">Restore from backup file.</p><input type="file" accept=".json" onchange="importJSON(event)" class="hidden" /></label>
-            <button onclick="resetSampleData()" class="bg-white hover:bg-red-50 border border-slate-200 rounded-2xl p-5 text-left shadow-sm transition"><i data-lucide="rotate-ccw" class="w-6 h-6 text-red-600 mb-2"></i><p class="font-bold text-slate-800">Reset Sample Data</p><p class="text-xs text-slate-500 mt-0.5">Restore initial demo records.</p></button>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-3"><h3 class="font-bold text-slate-800">Local JSON Backup</h3><div class="flex flex-wrap gap-2"><button onclick="exportBackupJSON()" class="px-4 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Export JSON</button><label class="px-4 py-2 rounded-xl bg-slate-100 text-slate-800 text-sm font-bold cursor-pointer">Import JSON<input type="file" accept=".json" onchange="importBackupJSON(event)" class="hidden" /></label></div></div>
+            <div class="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-3"><h3 class="font-bold text-slate-800">Auto Cloud Sync (Google Apps Script)</h3><input id="cloud-url" type="url" value="${escapeHtml(db.settings?.cloudSyncUrl || '')}" placeholder="https://script.google.com/macros/s/.../exec" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono" /><div class="flex items-center justify-between text-xs"><span class="text-slate-500">Last sync: <strong class="cloud-last-sync-text">${db.settings?.lastSync ? new Date(db.settings.lastSync).toLocaleString() : 'Never'}</strong></span></div><div class="flex flex-wrap gap-2"><button onclick="saveCloudUrl()" class="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-bold">Save URL</button><button onclick="cloudPush()" class="px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold">Push Now</button><button onclick="cloudPull()" class="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold">Pull &amp; Merge</button></div></div>
           </div>
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
-            <h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="cloud" class="w-5 h-5 text-emerald-600"></i> Google Apps Script Cloud Sync</h3>
-            <div class="flex flex-col sm:flex-row gap-2"><input id="gas-url-input" type="url" value="${escapeHtml(db.settings?.cloudSyncUrl || '')}" placeholder="https://script.google.com/macros/s/.../exec" class="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button onclick="saveGasUrl()" class="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-bold">Save URL</button></div>
-            <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer"><input type="checkbox" id="gas-auto-sync" ${db.settings?.autoSync !== false ? 'checked' : ''} onchange="toggleAutoSync(this.checked)" class="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600" /> Auto-Sync on every movement (with retry)</label>
-              <div class="flex flex-wrap gap-2"><button onclick="pushToCloud()" class="px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs font-bold">Push Now</button><button onclick="pullFromCloud()" class="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold">Pull &amp; Merge</button></div>
-            </div>
-            <details class="bg-slate-50 rounded-xl border border-slate-200 p-4">
-              <summary class="text-xs font-bold text-slate-700 cursor-pointer">View Google Apps Script Code (v2 Smart Merge + Delete Sync)</summary>
-              <pre id="gas-code-pre" class="mt-3 p-3 bg-slate-900 text-emerald-300 rounded-xl text-[11px] overflow-x-auto max-h-64">${escapeHtml(GAS_SCRIPT_CODE)}</pre>
-              <button onclick="copyGasCode()" class="mt-2 px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-bold">Copy Script Code</button>
-            </details>
-          </div>
+          <div class="bg-slate-900 text-slate-100 rounded-2xl p-5 space-y-2"><div class="flex items-center justify-between"><h3 class="font-bold text-sm text-emerald-300">Google Apps Script Template</h3><button onclick="navigator.clipboard.writeText(document.getElementById('gas-code').textContent).then(()=>showToast('Copied!', 'success'))" class="px-2.5 py-1 rounded-lg bg-slate-700 text-xs font-bold">Copy Code</button></div><pre id="gas-code" class="text-[11px] overflow-x-auto bg-slate-950 p-4 rounded-xl leading-relaxed">${escapeHtml(gasTemplateCode)}</pre></div>
         </div>
       `;
     }
 
-    function exportJSON() {
+    function exportBackupJSON() {
       const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `jr-veg-spices-backup-${todayStr()}.json`;
-      a.click();
-      addLog('Backup', 'EXPORT', 'Exported JSON backup.');
-      showToast('Backup downloaded!', 'success');
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `jr_store_backup_${todayStr()}.json`; a.click();
+      addLog('Backup', 'EXPORT', 'Exported JSON backup'); saveDB(); showToast('Backup downloaded!', 'success');
     }
 
-    function importJSON(e) {
+    function importBackupJSON(e) {
       const file = e.target.files?.[0];
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = () => {
-        try {
-          const parsed = JSON.parse(reader.result);
-          if (!parsed || !Array.isArray(parsed.staff) || !Array.isArray(parsed.users)) return showToast('Invalid backup file.', 'error');
-          const prevUrl = db.settings?.cloudSyncUrl || '';
-          const prevAuto = db.settings?.autoSync !== false;
-          db = normalizeSchema(parsed);
-          if (!db.settings.cloudSyncUrl && prevUrl) db.settings.cloudSyncUrl = prevUrl;
-          db.settings.autoSync = prevAuto;
-          addLog('Backup', 'IMPORT', `Imported backup from ${file.name}`, true);
-          showToast('Backup restored!', 'success');
-          renderApp();
-        } catch (_) { showToast('Could not parse JSON file.', 'error'); }
+      reader.onload = (ev) => {
+        try { db = normalizeSchema(JSON.parse(ev.target.result)); addLog('Backup', 'IMPORT', `Imported ${file.name}`); saveDB(); showToast('Backup restored!', 'success'); renderApp(); }
+        catch { showToast('Invalid JSON backup file.', 'error'); }
       };
       reader.readAsText(file);
     }
 
-    function resetSampleData() {
-      const prevUrl = db.settings?.cloudSyncUrl || '';
-      const prevAuto = db.settings?.autoSync !== false;
-      db = getInitialData();
-      db.settings.cloudSyncUrl = prevUrl;
-      db.settings.autoSync = prevAuto;
-      addLog('System', 'RESET', 'Reset store to sample data.', true);
-      showToast('Sample data restored.', 'info');
-      renderApp();
-    }
-
-    function saveGasUrl() {
-      const url = document.getElementById('gas-url-input').value.trim();
+    function saveCloudUrl() { db.settings.cloudSyncUrl = document.getElementById('cloud-url').value.trim(); saveDB(true); showToast('Cloud URL saved!', 'success'); }
+    async function cloudPush() { const url = document.getElementById('cloud-url').value.trim(); if (!url) return showToast('Enter Web App URL first.', 'error'); db.settings.cloudSyncUrl = url; saveDB(true); const ok = await pushToCloudNow('manual'); showToast(ok ? 'Synced to Google Drive!' : 'Push failed.', ok ? 'success' : 'error'); }
+    async function cloudPull() {
+      const url = document.getElementById('cloud-url').value.trim();
+      if (!url) return showToast('Enter Web App URL first.', 'error');
       db.settings.cloudSyncUrl = url;
-      saveDB(true);
-      updateSyncStatusUI(url ? 'idle' : 'offline');
-      showToast('Cloud Sync URL saved!', 'success');
-      if (url && navigator.onLine) pushToCloudNow('url_saved');
-    }
-
-    function toggleAutoSync(enabled) {
-      db.settings.autoSync = Boolean(enabled);
-      saveDB(true);
-      showToast(enabled ? 'Auto-Sync enabled.' : 'Auto-Sync paused.', 'info');
-      if (enabled && pendingCloudDirty) pushToCloudNow('auto_resume');
-    }
-
-    function copyGasCode() {
-      navigator.clipboard?.writeText(GAS_SCRIPT_CODE);
-      showToast('Apps Script code copied!', 'success');
-    }
-
-    async function pushToCloud() {
-      const url = (db.settings?.cloudSyncUrl || '').trim();
-      if (!url) return showToast('Please enter a Google Apps Script Web App URL first.', 'warning');
-      const ok = await pushToCloudNow('manual_push');
-      if (ok) showToast('Pushed & merged to Google Sheets cloud!', 'success');
-      else showToast('Push queued/failed — check URL or connection.', 'error');
-    }
-
-    async function pullFromCloud() {
-      const url = (db.settings?.cloudSyncUrl || '').trim();
-      if (!url) return showToast('Please enter a Google Apps Script Web App URL first.', 'warning');
-      updateSyncStatusUI('syncing');
       try {
-        if (pendingCloudDirty && navigator.onLine) await pushToCloudNow('pre_pull');
         const res = await fetch(`${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`, { cache: 'no-store' });
         const raw = await res.json();
         const remote = raw?.data && Array.isArray(raw.data.staff) ? raw.data : raw;
-        if (!remote || !Array.isArray(remote.staff) || !Array.isArray(remote.users)) return showToast('Cloud data is empty or invalid.', 'warning');
-        const prevUrl = db.settings.cloudSyncUrl;
-        const prevAuto = db.settings.autoSync;
-        const syncIso = raw?.updatedAt || new Date().toISOString();
-        db = mergeClientWithRemote(db, remote, prevUrl, prevAuto, syncIso, raw?.deletedIds);
-        localStorage.setItem(STORE_KEY, JSON.stringify(db));
-        updateSyncStatusUI('synced');
-        dismissCloudConflictBanner();
-        showToast('Pulled & merged cloud data (deletes respected)!', 'success');
-        if (currentUser?.role === 'staff') renderStaffDashboard();
-        else renderApp();
-      } catch (_) {
-        updateSyncStatusUI('offline');
-        showToast('Pull failed — check GAS deployment access (Anyone).', 'error');
-      }
+        if (!remote || !Array.isArray(remote.staff)) return showToast('No valid data found on cloud.', 'warning');
+        db = mergeClientWithRemote(db, remote, url, db.settings.autoSync, raw?.updatedAt || new Date().toISOString(), raw?.deletedIds);
+        saveDB(true); showToast('Cloud merged!', 'success'); renderApp();
+      } catch { showToast('Pull failed.', 'error'); }
     }
 
     loadDB();
     startAutoSyncListeners();
-    renderLogin();
-    if (db?.settings?.cloudSyncUrl && navigator.onLine) {
-      setTimeout(() => backgroundPullCheck(), 600);
-    }
+    renderApp();
   </script>
 </body>
 </html>
