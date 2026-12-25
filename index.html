@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -5,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>J&amp;R Vegetables and Spices Store</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
@@ -48,8 +49,8 @@
         box-shadow: none !important;
       }
       @page {
-        size: 80mm auto;
-        margin: 0;
+        size: auto;
+        margin: 12mm;
       }
       .no-print { display: none !important; }
     }
@@ -85,6 +86,37 @@
     const DENOMINATIONS = [1000, 500, 200, 100, 50, 20, 10, 5, 1, 0.25];
     const TOMBSTONE_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
     const CLOUD_LOG_CAP = 250;
+
+    let pendingConfirmAction = null;
+
+    function openConfirmModal(title, message, onConfirm, confirmLabel = 'Delete') {
+      pendingConfirmAction = onConfirm;
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+            <div class="flex items-center gap-2.5">
+              <div class="w-9 h-9 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                <i data-lucide="alert-triangle" class="w-5 h-5"></i>
+              </div>
+              <h3 class="text-lg font-extrabold text-slate-900">${escapeHtml(title)}</h3>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <p class="text-sm text-slate-600 leading-relaxed">${escapeHtml(message)}</p>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="pendingConfirmAction=null; closeModal();" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold hover:bg-slate-50">Cancel</button>
+            <button type="button" onclick="runPendingConfirm()" class="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold">${escapeHtml(confirmLabel)}</button>
+          </div>
+        </div>
+      `, 'max-w-md');
+    }
+
+    function runPendingConfirm() {
+      const fn = pendingConfirmAction;
+      pendingConfirmAction = null;
+      closeModal();
+      if (typeof fn === 'function') fn();
+    }
 
     function todayStr() {
       const d = new Date();
@@ -151,6 +183,12 @@
         .replace(/'/g, '&#39;');
     }
 
+    function getActiveOffDutyNoticeForDate(staffId, dateStr) {
+      return (db.offDutyNotices || []).find(n =>
+        n.date === dateStr && (n.staffId === staffId || n.staffId === 'ALL')
+      ) || null;
+    }
+
     function buildThermalReceiptHtml(entry, hideVariance = false) {
       const denoms = entry.denominations || {};
       const denomRows = DENOMINATIONS
@@ -215,6 +253,15 @@
       }
       el.innerHTML = buildThermalReceiptHtml(entry, hideVariance);
       closeModal();
+
+      let pageStyle = document.getElementById('receipt-page-style');
+      if (!pageStyle) {
+        pageStyle = document.createElement('style');
+        pageStyle.id = 'receipt-page-style';
+        pageStyle.textContent = '@media print { @page { size: 80mm auto; margin: 0; } }';
+        document.head.appendChild(pageStyle);
+      }
+
       document.body.classList.add('printing-receipt');
 
       let cleaned = false;
@@ -222,6 +269,8 @@
         if (cleaned) return;
         cleaned = true;
         document.body.classList.remove('printing-receipt');
+        const ps = document.getElementById('receipt-page-style');
+        if (ps) ps.remove();
         window.removeEventListener('afterprint', cleanup);
       };
       window.addEventListener('afterprint', cleanup, { once: true });
@@ -794,7 +843,7 @@
 
         pendingCloudDirty = false;
         db.settings.lastSync = json?.updatedAt || updatedAt;
-        localStorage.setItem(STORE_KEY, JSON.stringify(db));
+        try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); } catch (_) {}
         updateSyncStatusUI('synced');
         document.querySelectorAll('.cloud-last-sync-text').forEach(el => {
           el.textContent = new Date(db.settings.lastSync).toLocaleString();
@@ -881,7 +930,7 @@
           const prevDbkCount = (db.daybookEntries || []).length;
           const prevStkCount = (db.stockMovements || []).length;
           db = mergeClientWithRemote(db, remote, prevUrl, prevAuto, syncIso, raw?.deletedIds);
-          localStorage.setItem(STORE_KEY, JSON.stringify(db));
+          try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); } catch (_) {}
           updateSyncStatusUI('synced');
           showCloudConflictBanner(`Synced at ${new Date(syncIso).toLocaleTimeString()} (Daybook: ${prevDbkCount}→${(db.daybookEntries || []).length}, Stock: ${prevStkCount}→${(db.stockMovements || []).length}).`);
           if (document.getElementById('modal-backdrop')?.classList.contains('hidden')) {
@@ -952,7 +1001,10 @@
     }
 
     document.getElementById('modal-backdrop').addEventListener('click', (e) => {
-      if (e.target.id === 'modal-backdrop') closeModal();
+      if (e.target.id === 'modal-backdrop') {
+        pendingConfirmAction = null;
+        closeModal();
+      }
     });
 
     function normalizeShipmentItems(sh) {
@@ -1126,7 +1178,7 @@
       const cashEl = document.getElementById(`${prefix}-cash-total`);
       const colEl = document.getElementById(`${prefix}-total-collected`);
       const varEl = document.getElementById(`${prefix}-variance`);
-      const stEl = document.getElementById(`${prefix}-status`);
+      const stEl = document.getElementById(`${prefix}-variance-status`);
 
       if (cashEl) cashEl.textContent = formatPHP(cashCounted);
       if (colEl) colEl.textContent = formatPHP(totalCollected);
@@ -1454,7 +1506,7 @@
               <div><p class="text-[10px] text-slate-400 uppercase">Cash Bills</p><p id="mdbk-cash-total" class="text-sm font-black text-emerald-300">₱0.00</p></div>
               <div><p class="text-[10px] text-slate-400 uppercase">Total Collected</p><p id="mdbk-total-collected" class="text-sm font-black text-white">₱0.00</p></div>
               <div><p class="text-[10px] text-slate-400 uppercase">Variance</p><p id="mdbk-variance" class="text-sm font-black text-sky-300">₱0.00</p></div>
-              <div><p class="text-[10px] text-slate-400 uppercase">Status</p><p id="mdbk-status" class="text-xs font-bold mt-1">BALANCED</p></div>
+              <div><p class="text-[10px] text-slate-400 uppercase">Status</p><p id="mdbk-variance-status" class="text-xs font-bold mt-1">BALANCED</p></div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -1616,12 +1668,18 @@
 
     function deleteDaybookEntry(id) {
       const target = (db.daybookEntries || []).find(d => String(d.id) === String(id));
-      recordDeletedId('daybookEntries', id);
-      db.daybookEntries = (db.daybookEntries || []).filter(d => String(d.id) !== String(id));
-      removeLinkedCashAudit(id);
-      addLog('Cash Audit', 'DAYBOOK_DELETE', `Deleted daybook ${id}${target ? ` (${target.staffName}, ${target.date})` : ''} and unlinked cash audit`, true);
-      showToast('Daybook & linked cash audit deleted.', 'info');
-      renderActiveTab();
+      openConfirmModal(
+        'Delete Daybook Entry?',
+        `Delete daybook ${id}${target ? ` (${target.staffName}, ${target.date})` : ''} and its linked cash audit?`,
+        () => {
+          recordDeletedId('daybookEntries', id);
+          db.daybookEntries = (db.daybookEntries || []).filter(d => String(d.id) !== String(id));
+          removeLinkedCashAudit(id);
+          addLog('Cash Audit', 'DAYBOOK_DELETE', `Deleted daybook ${id}${target ? ` (${target.staffName}, ${target.date})` : ''} and unlinked cash audit`, true);
+          showToast('Daybook & linked cash audit deleted.', 'info');
+          renderActiveTab();
+        }
+      );
     }
 
     function renderDaybookTab(container) {
@@ -1977,11 +2035,17 @@
     }
 
     function deleteAnnouncement(id) {
-      recordDeletedId('announcements', id);
-      db.announcements = (db.announcements || []).filter(a => String(a.id) !== String(id));
-      addLog('Announcements', 'DELETE', `Deleted announcement ${id}`, true);
-      showToast('Announcement deleted.', 'info');
-      renderApp();
+      openConfirmModal(
+        'Delete Announcement?',
+        'This announcement will be removed from staff portals.',
+        () => {
+          recordDeletedId('announcements', id);
+          db.announcements = (db.announcements || []).filter(a => String(a.id) !== String(id));
+          addLog('Announcements', 'DELETE', `Deleted announcement ${id}`, true);
+          showToast('Announcement deleted.', 'info');
+          renderApp();
+        }
+      );
     }
 
     function renderDashboardTab(container) {
@@ -2009,13 +2073,14 @@
 
       const staffRows = (db.staff || []).map(stf => {
         const att = getAttendanceEntry(dt, stf.id);
+        const offDuty = getActiveOffDutyNoticeForDate(stf.id, dt);
         const dbks = daybookToday.filter(d => d.staffId === stf.id);
         const dbkCol = dbks.reduce((s, d) => s + Number(d.totalCollected || 0), 0);
         const wds = (db.withdrawalRequests || []).filter(r => r.staffId === stf.id && r.date === dt);
         const abss = (db.absentRequests || []).filter(r => r.staffId === stf.id && r.date === dt);
         return {
           staff: stf,
-          status: att.status || 'Not Logged',
+          status: att.status || (offDuty ? 'No Duty' : 'Not Logged'),
           timeIn: att.timeIn ? formatTime12Hr(att.timeIn) : '--:--',
           dbkCount: dbks.length,
           dbkPending: dbks.filter(d => d.status === 'Pending').length,
@@ -2161,6 +2226,7 @@
                     const stCls = r.status === 'Present' ? 'bg-emerald-100 text-emerald-800'
                       : r.status === 'Half Day' ? 'bg-amber-100 text-amber-800'
                       : r.status === 'Absent' ? 'bg-red-100 text-red-700'
+                      : r.status === 'No Duty' ? 'bg-indigo-100 text-indigo-800'
                       : 'bg-slate-100 text-slate-500';
                     return `
                       <tr>
@@ -2284,6 +2350,7 @@
       const today = todayStr();
       const todayEntry = getAttendanceEntry(today, staff.id);
       const todayStatus = todayEntry.status;
+      const todayOffDuty = getActiveOffDutyNoticeForDate(staff.id, today);
       const todayTimeFormatted = todayEntry.timeIn ? formatTime12Hr(todayEntry.timeIn) : '';
       const cutoffTime = db.settings?.presentCutoffTime || '08:30';
       const cutoffFormatted = formatTime12Hr(cutoffTime);
@@ -2311,6 +2378,30 @@
       const dbkCount = countByStatus(myDaybook);
 
       const myTimeLogs = p.attendanceLogs.slice().reverse();
+
+      const attendanceBadgeClass = todayStatus
+        ? (todayStatus === 'Present' ? 'bg-emerald-100 text-emerald-800' : todayStatus === 'Half Day' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700')
+        : todayOffDuty
+          ? 'bg-indigo-100 text-indigo-800'
+          : 'bg-amber-100 text-amber-800';
+
+      const attendanceBadgeText = todayStatus
+        ? `Locked: ${todayStatus}${todayTimeFormatted ? ` • ${todayTimeFormatted}` : ''}`
+        : todayOffDuty
+          ? 'No Duty / Locked'
+          : 'Not Submitted';
+
+      const attendanceActionHtml = todayStatus
+        ? `<div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-sm text-emerald-900 flex items-center gap-2.5"><i data-lucide="lock" class="w-4 h-4 text-emerald-700 shrink-0"></i><span>Recorded as <strong>${todayStatus}</strong>${todayTimeFormatted ? ` • Checked in at <strong>${todayTimeFormatted}</strong>` : ''}. Contact Admin if a correction is needed.</span></div>`
+        : todayOffDuty
+          ? `<div class="bg-indigo-50 border-2 border-indigo-200 rounded-2xl p-4 text-center space-y-2">
+               <button type="button" disabled class="w-full py-4 px-4 rounded-xl bg-slate-300 text-slate-600 font-extrabold flex items-center justify-center gap-2 cursor-not-allowed">
+                 <i data-lucide="lock" class="w-5 h-5"></i>
+                 <span>TIME IN DISABLED (NO DUTY TODAY)</span>
+               </button>
+               <p class="text-xs font-semibold text-indigo-900">${escapeHtml(todayOffDuty.reason || 'Admin announced no duty for this day.')}</p>
+             </div>`
+          : `<button onclick="staffTimeInNow('${staff.id}')" class="w-full py-5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold shadow-lg flex flex-col items-center justify-center gap-1 transition"><div class="flex items-center gap-2 text-lg sm:text-xl"><i data-lucide="clock" class="w-6 h-6"></i><span>TIME IN NOW</span></div><span id="staff-live-clock" class="text-xs sm:text-sm font-mono font-bold bg-white/15 px-3 py-0.5 rounded-full">--:-- --</span></button>`;
 
       document.getElementById('app').innerHTML = `
         <div class="min-h-screen bg-slate-100 flex flex-col">
@@ -2498,11 +2589,9 @@
                   <h2 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="calendar-check" class="w-5 h-5 text-emerald-600"></i> Today's Attendance (${today})</h2>
                   <p class="text-xs text-slate-500">Time In on/before <strong>${cutoffFormatted}</strong> = <strong>Present</strong> (${formatPHP(staff.rate)}); after <strong>${cutoffFormatted}</strong> = <strong>Half Day</strong> (${formatPHP(staff.rate * 0.5)}).</p>
                 </div>
-                <span class="px-3 py-1 rounded-full text-xs font-bold ${todayStatus ? (todayStatus === 'Present' ? 'bg-emerald-100 text-emerald-800' : todayStatus === 'Half Day' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700') : 'bg-amber-100 text-amber-800'}">${todayStatus ? `Locked: ${todayStatus}${todayTimeFormatted ? ` • ${todayTimeFormatted}` : ''}` : 'Not Submitted'}</span>
+                <span class="px-3 py-1 rounded-full text-xs font-bold ${attendanceBadgeClass}">${attendanceBadgeText}</span>
               </div>
-              ${todayStatus
-                ? `<div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-sm text-emerald-900 flex items-center gap-2.5"><i data-lucide="lock" class="w-4 h-4 text-emerald-700 shrink-0"></i><span>Recorded as <strong>${todayStatus}</strong>${todayTimeFormatted ? ` • Checked in at <strong>${todayTimeFormatted}</strong>` : ''}. Contact Admin if a correction is needed.</span></div>`
-                : `<button onclick="staffTimeInNow('${staff.id}')" class="w-full py-5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold shadow-lg flex flex-col items-center justify-center gap-1 transition"><div class="flex items-center gap-2 text-lg sm:text-xl"><i data-lucide="clock" class="w-6 h-6"></i><span>TIME IN NOW</span></div><span id="staff-live-clock" class="text-xs sm:text-sm font-mono font-bold bg-white/15 px-3 py-0.5 rounded-full">--:-- --</span></button>`}
+              ${attendanceActionHtml}
             </section>
 
             <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
@@ -2640,7 +2729,7 @@
       recalcDaybookForm('sdbk');
       updateSyncStatusUI(db.settings?.cloudSyncUrl ? (syncState === 'syncing' ? 'syncing' : (db.settings?.lastSync ? 'synced' : 'idle')) : 'offline');
       if (window.lucide) lucide.createIcons();
-      if (!todayStatus) startStaffClock();
+      if (!todayStatus && !todayOffDuty) startStaffClock();
       else if (staffClockTimer) { clearInterval(staffClockTimer); staffClockTimer = null; }
     }
 
@@ -2744,11 +2833,17 @@
     }
 
     function deleteWithdrawalRequest(id) {
-      recordDeletedId('withdrawalRequests', id);
-      db.withdrawalRequests = (db.withdrawalRequests || []).filter(r => String(r.id) !== String(id));
-      addLog('Cash Advance', 'DELETE', `Deleted cash advance request ${id}`, true);
-      showToast('Request deleted.', 'info');
-      renderApp();
+      openConfirmModal(
+        'Delete Cash Advance Request?',
+        'This cash advance request will be permanently deleted.',
+        () => {
+          recordDeletedId('withdrawalRequests', id);
+          db.withdrawalRequests = (db.withdrawalRequests || []).filter(r => String(r.id) !== String(id));
+          addLog('Cash Advance', 'DELETE', `Deleted cash advance request ${id}`, true);
+          showToast('Request deleted.', 'info');
+          renderApp();
+        }
+      );
     }
 
     function approveAbsentRequest(id) {
@@ -2786,18 +2881,24 @@
     }
 
     function deleteAbsentRequest(id) {
-      recordDeletedId('absentRequests', id);
-      db.absentRequests = (db.absentRequests || []).filter(r => String(r.id) !== String(id));
-      addLog('Attendance', 'ABSENT_DELETE', `Deleted absent request ${id}`, true);
-      showToast('Request deleted.', 'info');
-      renderApp();
+      openConfirmModal(
+        'Delete Absent Request?',
+        'This absent/leave request will be permanently deleted.',
+        () => {
+          recordDeletedId('absentRequests', id);
+          db.absentRequests = (db.absentRequests || []).filter(r => String(r.id) !== String(id));
+          addLog('Attendance', 'ABSENT_DELETE', `Deleted absent request ${id}`, true);
+          showToast('Request deleted.', 'info');
+          renderApp();
+        }
+      );
     }
 
     function openOffDutyNoticeModal() {
       openModal(`
         <div class="p-6 space-y-4">
           <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-            <div><h3 class="text-lg font-extrabold">Notify Off-Duty / No Duty Ahead of Time</h3><p class="text-xs text-slate-500">Staff will see a highlighted Off-Duty alert banner in their portal.</p></div>
+            <div><h3 class="text-lg font-extrabold">Notify Off-Duty / No Duty Ahead of Time</h3><p class="text-xs text-slate-500">Staff will see a highlighted Off-Duty alert and Time In will be locked for that day.</p></div>
             <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
           </div>
           <form id="off-form" class="space-y-4">
@@ -2818,23 +2919,35 @@
         const stf = staffId === 'ALL' ? null : db.staff.find(s => s.id === staffId);
         const nowIso = new Date().toISOString();
         db.offDutyNotices.unshift({ id: uid('OFF'), date, staffId, staffName: staffId === 'ALL' ? 'All Staff' : (stf?.name || 'Staff'), reason, acknowledgedBy: [], createdBy: currentUser?.name || 'Admin', timestamp: nowIso, updatedAt: nowIso });
-        addLog('Attendance', 'OFF_DUTY_NOTICE', `Notified ${staffId === 'ALL' ? 'All Staff' : (stf?.name || 'Staff')} off-duty on ${date}: ${reason}`, true);
+        addLog('Attendance', 'OFF_DUTY_NOTICE', `Notified ${staffId === 'ALL' ? 'All Staff' : (stf?.name || 'Staff')} off-duty on ${date}: ${reason} (Time In locked)`, true);
         closeModal();
-        showToast('Off-duty notice sent!', 'success');
+        showToast('Off-duty notice sent & Time In locked for that day!', 'success');
         renderApp();
       });
     }
 
     function deleteOffDutyNotice(id) {
-      recordDeletedId('offDutyNotices', id);
-      db.offDutyNotices = (db.offDutyNotices || []).filter(n => String(n.id) !== String(id));
-      addLog('Attendance', 'OFF_DUTY_DELETE', `Deleted off-duty notice ${id}`, true);
-      showToast('Notice deleted.', 'info');
-      renderApp();
+      openConfirmModal(
+        'Delete Off-Duty Notice?',
+        'Removing this notice will allow affected staff to Time In again on that date.',
+        () => {
+          recordDeletedId('offDutyNotices', id);
+          db.offDutyNotices = (db.offDutyNotices || []).filter(n => String(n.id) !== String(id));
+          addLog('Attendance', 'OFF_DUTY_DELETE', `Deleted off-duty notice ${id}`, true);
+          showToast('Notice deleted.', 'info');
+          renderApp();
+        }
+      );
     }
 
     function staffTimeInNow(staffId) {
       const today = todayStr();
+      const offDuty = getActiveOffDutyNoticeForDate(staffId, today);
+      if (offDuty) {
+        showToast(`No duty today (${offDuty.reason || 'Off-Duty'}). Time In is disabled.`, 'warning');
+        renderStaffDashboard();
+        return;
+      }
       if (getAttendanceEntry(today, staffId).status) return showToast('Attendance for today is already locked.', 'warning');
       const now = new Date();
       const timeIn24 = currentTime24Str();
@@ -2981,11 +3094,17 @@
     function deleteShipment(id) {
       const target = db.shipments.find(s => s.id === id);
       if (!target) return;
-      recordDeletedId('shipments', id);
-      db.shipments = db.shipments.filter(s => s.id !== id);
-      addLog('Shipments', 'DELETE', `Deleted shipment: ${target.ref || target.id} (${target.date})`, true);
-      showToast('Shipment deleted.', 'info');
-      renderActiveTab();
+      openConfirmModal(
+        'Delete Shipment?',
+        `Delete shipment ${target.ref || target.id} (${target.date})?`,
+        () => {
+          recordDeletedId('shipments', id);
+          db.shipments = db.shipments.filter(s => s.id !== id);
+          addLog('Shipments', 'DELETE', `Deleted shipment: ${target.ref || target.id} (${target.date})`, true);
+          showToast('Shipment deleted.', 'info');
+          renderActiveTab();
+        }
+      );
     }
 
     function renderStockTab(container) {
@@ -3063,11 +3182,18 @@
     }
 
     function deleteStock(id) {
-      recordDeletedId('stockMovements', id);
-      db.stockMovements = db.stockMovements.filter(m => m.id !== id);
-      addLog('Stock', 'DELETE', `Deleted stock movement ${id}`, true);
-      showToast('Stock movement deleted.', 'info');
-      renderActiveTab();
+      const target = db.stockMovements.find(m => m.id === id);
+      openConfirmModal(
+        'Delete Stock Movement?',
+        `Delete stock record ${target ? `(${target.type} ${target.bags} bags of ${target.item})` : id}?`,
+        () => {
+          recordDeletedId('stockMovements', id);
+          db.stockMovements = db.stockMovements.filter(m => m.id !== id);
+          addLog('Stock', 'DELETE', `Deleted stock movement ${id}`, true);
+          showToast('Stock movement deleted.', 'info');
+          renderActiveTab();
+        }
+      );
     }
 
     function getAdminDaybookSummary() {
@@ -3188,19 +3314,47 @@
     }
 
     function deleteCashAudit(id) {
-      recordDeletedId('cashAudits', id);
-      db.cashAudits = db.cashAudits.filter(a => a.id !== id);
-      addLog('Cash Audit', 'DELETE', `Deleted cash audit ${id}`, true);
-      showToast('Audit deleted.', 'info');
-      renderActiveTab();
+      const target = db.cashAudits.find(a => a.id === id);
+      openConfirmModal(
+        'Delete Cash Audit?',
+        `Delete cash audit ${target ? `(${target.date} • ${target.staffName || target.auditor || 'Audit'})` : id}?`,
+        () => {
+          recordDeletedId('cashAudits', id);
+          db.cashAudits = db.cashAudits.filter(a => a.id !== id);
+          addLog('Cash Audit', 'DELETE', `Deleted cash audit ${id}`, true);
+          showToast('Audit deleted.', 'info');
+          renderActiveTab();
+        }
+      );
     }
 
-    function copyStaffLogin(username, password) {
-      const text = `Username: ${username} | Password: ${password}`;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(() => showToast('Copied login credentials!', 'success')).catch(() => showToast(text, 'info'));
-      } else {
+    function fallbackCopyText(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('Copied login credentials!', 'success');
+      } catch (_) {
         showToast(text, 'info');
+      }
+      ta.remove();
+    }
+
+    function copyStaffLoginById(staffId) {
+      const usr = (db.users || []).find(u => u.staffId === staffId);
+      if (!usr) return showToast('Account not found.', 'error');
+      const text = `Username: ${usr.username} | Password: ${usr.password}`;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text)
+          .then(() => showToast('Copied login credentials!', 'success'))
+          .catch(() => fallbackCopyText(text));
+      } else {
+        fallbackCopyText(text);
       }
     }
 
@@ -3320,7 +3474,7 @@
                         </td>
                         <td class="px-4 py-3 text-right font-semibold text-emerald-700">${formatPHP(stf.rate)}</td>
                         <td class="px-4 py-3 text-right whitespace-nowrap">
-                          ${upass ? `<button type="button" onclick="copyStaffLogin('${escapeHtml(uname)}','${escapeHtml(upass)}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold mr-1">Copy</button>` : ''}
+                          ${upass ? `<button type="button" onclick="copyStaffLoginById('${escapeHtml(stf.id)}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold mr-1">Copy</button>` : ''}
                           <button type="button" onclick="openQuickPasswordResetModal('${stf.id}')" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold mr-1">Reset Pass</button>
                           <button type="button" onclick="openStaffModal('${stf.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button>
                         </td>
@@ -3387,9 +3541,16 @@
               ${db.staff.map(stf => {
                 const entry = getAttendanceEntry(attDate, stf.id);
                 const st = entry.status;
+                const offDuty = getActiveOffDutyNoticeForDate(stf.id, attDate);
                 return `
                   <div class="border border-slate-200 rounded-xl p-3.5 bg-slate-50 space-y-2.5">
-                    <div class="flex items-center justify-between"><span class="font-bold text-sm">${escapeHtml(stf.name)}</span><span class="text-[11px] text-slate-500 font-semibold">${formatPHP(stf.rate)}/day</span></div>
+                    <div class="flex items-center justify-between">
+                      <span class="font-bold text-sm">${escapeHtml(stf.name)}</span>
+                      <div class="flex items-center gap-1.5">
+                        ${offDuty ? `<span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">No Duty</span>` : ''}
+                        <span class="text-[11px] text-slate-500 font-semibold">${formatPHP(stf.rate)}/day</span>
+                      </div>
+                    </div>
                     <div class="flex items-center justify-between gap-2 text-xs">
                       <label class="text-[11px] font-bold text-slate-500 uppercase">Time In:</label>
                       <input type="time" value="${escapeHtml(entry.timeIn || '')}" ${st === 'Absent' ? 'disabled' : ''} onchange="adminUpdateTimeIn('${attDate}','${stf.id}',this.value)" class="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-bold font-mono" />
@@ -3480,11 +3641,18 @@
     }
 
     function deleteBonusVale(id) {
-      recordDeletedId('bonusValeHistory', id);
-      db.bonusValeHistory = db.bonusValeHistory.filter(h => h.id !== id);
-      addLog('Payroll', 'DELETE_BV', `Deleted bonus/vale record ${id}`, true);
-      showToast('Record deleted.', 'info');
-      renderActiveTab();
+      const target = db.bonusValeHistory.find(h => h.id === id);
+      openConfirmModal(
+        'Delete Bonus / Vale Record?',
+        `Delete ${target ? `${target.type} (${formatPHP(target.amount)}) for ${target.staffName}` : 'this record'}?`,
+        () => {
+          recordDeletedId('bonusValeHistory', id);
+          db.bonusValeHistory = db.bonusValeHistory.filter(h => h.id !== id);
+          addLog('Payroll', 'DELETE_BV', `Deleted bonus/vale record ${id}`, true);
+          showToast('Record deleted.', 'info');
+          renderActiveTab();
+        }
+      );
     }
 
     function openStaffModal(editId = null) {
@@ -3512,6 +3680,8 @@
         const rate = Number(document.getElementById('stf-rate').value || 300);
         const username = document.getElementById('stf-user').value.trim().toLowerCase();
         const password = document.getElementById('stf-pass').value;
+        const dupUser = (db.users || []).find(u => u.username.toLowerCase() === username && (!existingUser || u.id !== existingUser.id));
+        if (dupUser) return showToast(`Username "${username}" is already taken.`, 'error');
         if (existing) {
           existing.name = name; existing.rate = rate; existing.username = username;
           if (existingUser) { existingUser.name = name; existingUser.username = username; existingUser.password = password; }
@@ -3674,11 +3844,19 @@
     }
 
     function resetAllData() {
-      if (!confirm('Reset all store data back to default sample records?')) return;
-      const prevUrl = db.settings?.cloudSyncUrl || '';
-      db = getInitialData();
-      db.settings.cloudSyncUrl = prevUrl;
-      saveDB(); showToast('Data reset to defaults.', 'info'); renderActiveTab();
+      openConfirmModal(
+        'Reset Store Data?',
+        'Reset all store data back to default sample records? Your Cloud Sync URL will be kept.',
+        () => {
+          const prevUrl = db.settings?.cloudSyncUrl || '';
+          db = getInitialData();
+          db.settings.cloudSyncUrl = prevUrl;
+          saveDB();
+          showToast('Data reset to defaults.', 'info');
+          renderActiveTab();
+        },
+        'Reset Data'
+      );
     }
 
     loadDB();
@@ -3687,3 +3865,4 @@
   </script>
 </body>
 </html>
+```
