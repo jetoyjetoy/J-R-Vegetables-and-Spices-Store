@@ -160,7 +160,7 @@
     function varianceStatusLabel(variance) {
       const v = Number(variance || 0);
       if (v < 0) return 'SHORT';
-      if (v > 0) return 'OVER / SOBRA';
+      if (v > 0) return 'OVER';
       return 'BALANCED';
     }
 
@@ -1133,12 +1133,21 @@
       if (window.lucide) lucide.createIcons();
     }
 
-    function closeModal() {
+    let modalBackdropLocked = false;
+    let forcedAnnTimer = null;
+    let activeForcedAnnId = null;
+
+    function closeModal(force = false) {
+      if (modalBackdropLocked && !force) return;
+      modalBackdropLocked = false;
+      activeForcedAnnId = null;
+      if (forcedAnnTimer) { clearInterval(forcedAnnTimer); forcedAnnTimer = null; }
       document.getElementById('modal-backdrop').classList.add('hidden');
     }
 
     document.getElementById('modal-backdrop').addEventListener('click', (e) => {
       if (e.target.id === 'modal-backdrop') {
+        if (modalBackdropLocked) return;
         pendingConfirmAction = null;
         closeModal();
       }
@@ -1386,6 +1395,12 @@
     }
 
     function submitStaffDaybook(staffId) {
+      const unreadUrgent = getUnreadUrgentAnnouncements(staffId);
+      if (unreadUrgent.length > 0) {
+        showToast('Please read and confirm the URGENT announcement before submitting your Daybook!', 'warning');
+        openForcedAnnouncementModal(unreadUrgent[0], staffId, getUnreadForcedAnnouncements(staffId).length);
+        return;
+      }
       const staff = db.staff.find(s => s.id === staffId);
       if (!staff) return;
       const date = document.getElementById('sdbk-date')?.value || todayStr();
@@ -1580,7 +1595,7 @@
           ${entry.notes ? `<p class="text-xs text-slate-600 bg-slate-50 p-3 rounded-xl border border-slate-200"><strong>Staff Notes:</strong> ${escapeHtml(entry.notes)}</p>` : ''}
           <div>
             <label class="text-xs font-bold text-slate-600">Admin Note (shown to staff in notification)</label>
-            <input id="dbk-review-note" type="text" value="${escapeHtml(entry.adminNote || '')}" placeholder="e.g. Confirmed short ₱200 / Sobra ok / Recount bills..." class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            <input id="dbk-review-note" type="text" value="${escapeHtml(entry.adminNote || '')}" placeholder="e.g. Confirmed short ₱200 / Over verified / Recount bills..." class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm" />
           </div>
           <div class="flex flex-wrap justify-end gap-2 pt-2">
             <button onclick="rejectDaybookEntry('${entry.id}', document.getElementById('dbk-review-note').value, document.getElementById('dbk-rev-expected').value)" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold">Reject</button>
@@ -1667,7 +1682,7 @@
               </div>
               <div>
                 <label class="text-xs font-bold text-slate-600">Admin Note (for staff notification)</label>
-                <input id="mdbk-admin-note" type="text" value="${existing ? escapeHtml(existing.adminNote || '') : ''}" placeholder="e.g. Short verified / Sobra ok" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                <input id="mdbk-admin-note" type="text" value="${existing ? escapeHtml(existing.adminNote || '') : ''}" placeholder="e.g. Short verified / Over verified" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
               </div>
             </div>
             <div class="flex justify-end gap-2">
@@ -2110,7 +2125,7 @@
           <div class="flex items-center justify-between border-b border-slate-100 pb-3">
             <div>
               <h3 class="text-lg font-extrabold">Post Staff Announcement</h3>
-              <p class="text-xs text-slate-500">Makita ini dayon sang mga staff pag-open nila sang ila portal.</p>
+              <p class="text-xs text-slate-500">Staff will see this immediately when they open their portal.</p>
             </div>
             <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
           </div>
@@ -2178,16 +2193,240 @@
       });
     }
 
-    function acknowledgeAnnouncement(annId, staffId) {
+    function playAnnouncementChime() {
+      try {
+        if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        const beep = (freq, start, dur) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, start);
+          gain.gain.setValueAtTime(0.001, start);
+          gain.gain.exponentialRampToValueAtTime(0.14, start + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(start);
+          osc.stop(start + dur);
+        };
+        beep(880, now, 0.16);
+        beep(1174, now + 0.19, 0.24);
+      } catch (_) {}
+    }
+
+    function getUnreadAnnouncementsForStaff(staffId) {
+      return (db.announcements || [])
+        .filter(a => (a.staffId === staffId || a.staffId === 'ALL'))
+        .filter(a => !(Array.isArray(a.acknowledgedBy) && a.acknowledgedBy.includes(staffId)))
+        .sort((a, b) => {
+          const rank = p => p === 'Urgent' ? 0 : (p === 'Important' ? 1 : 2);
+          const dr = rank(a.priority) - rank(b.priority);
+          if (dr !== 0) return dr;
+          return Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0);
+        });
+    }
+
+    function getUnreadUrgentAnnouncements(staffId) {
+      return getUnreadAnnouncementsForStaff(staffId).filter(a => a.priority === 'Urgent');
+    }
+
+    function getUnreadForcedAnnouncements(staffId) {
+      return getUnreadAnnouncementsForStaff(staffId).filter(a => a.priority === 'Urgent' || a.priority === 'Important');
+    }
+
+    function getUnreadOffDutyNoticesForStaff(staffId) {
+      const today = todayStr();
+      return (db.offDutyNotices || [])
+        .filter(n => (n.staffId === staffId || n.staffId === 'ALL') && (n.date || '') >= today)
+        .filter(n => !(Array.isArray(n.acknowledgedBy) && n.acknowledgedBy.includes(staffId)))
+        .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+    }
+
+    function getForcedNoticeQueue(staffId) {
+      const anns = getUnreadForcedAnnouncements(staffId).map(a => ({ kind: 'announcement', item: a, rank: a.priority === 'Urgent' ? 0 : 2 }));
+      const offs = getUnreadOffDutyNoticesForStaff(staffId).map(n => ({ kind: 'offduty', item: n, rank: n.date === todayStr() ? 0 : 1 }));
+      return [...anns, ...offs].sort((a, b) => a.rank - b.rank);
+    }
+
+    function maybeShowForcedAnnouncementModal(staffId) {
+      if (!currentUser || currentUser.role !== 'staff' || String(currentUser.staffId) !== String(staffId)) return;
+      const queue = getForcedNoticeQueue(staffId);
+      if (queue.length === 0) return;
+
+      const next = queue[0];
+      const nextKey = `${next.kind}:${next.item.id}`;
+      const backdrop = document.getElementById('modal-backdrop');
+      const isOpen = backdrop && !backdrop.classList.contains('hidden');
+      if (isOpen && String(activeForcedAnnId) === String(nextKey)) return;
+      if (isOpen && !modalBackdropLocked) return;
+
+      if (next.kind === 'offduty') {
+        openForcedOffDutyModal(next.item, staffId, queue.length);
+      } else {
+        openForcedAnnouncementModal(next.item, staffId, queue.length);
+      }
+    }
+
+    function openForcedOffDutyModal(notice, staffId, totalUnread) {
+      if (forcedAnnTimer) { clearInterval(forcedAnnTimer); forcedAnnTimer = null; }
+      activeForcedAnnId = `offduty:${notice.id}`;
+      modalBackdropLocked = true;
+      const isToday = notice.date === todayStr();
+      const headerCls = isToday ? 'bg-rose-700 text-white' : 'bg-indigo-700 text-white';
+      const badgeCls = 'bg-white/20 text-white';
+      const btnCls = isToday ? 'bg-rose-700 hover:bg-rose-800 text-white' : 'bg-indigo-700 hover:bg-indigo-800 text-white';
+      const waitSecs = isToday ? 5 : 4;
+
+      openModal(`
+        <div class="overflow-hidden rounded-2xl">
+          <div class="px-5 py-4 ${headerCls} flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-10 h-10 rounded-xl ${badgeCls} flex items-center justify-center shrink-0 animate-pulse">
+                <i data-lucide="calendar-off" class="w-5 h-5"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[10px] font-black uppercase tracking-wider opacity-90">${isToday ? 'TODAY • NO DUTY NOTICE' : 'UPCOMING • OFF-DUTY NOTICE'}</p>
+                <h3 class="text-base sm:text-lg font-black leading-tight truncate">${escapeHtml(formatDayName(notice.date) || notice.date)}</h3>
+              </div>
+            </div>
+            <span class="px-2.5 py-1 rounded-full ${badgeCls} text-[10px] font-black shrink-0">${totalUnread} unread</span>
+          </div>
+          <div class="p-5 sm:p-6 space-y-4">
+            <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span class="px-2 py-0.5 rounded-full ${isToday ? 'bg-rose-100 text-rose-800' : 'bg-indigo-100 text-indigo-800'} font-black text-[10px] uppercase">Date: ${escapeHtml(notice.date)}</span>
+              <span class="font-bold">For: ${escapeHtml(notice.staffName || (notice.staffId === 'ALL' ? 'All Staff' : 'You'))}</span>
+            </div>
+            <div class="p-4 rounded-2xl ${isToday ? 'bg-rose-50 border border-rose-200' : 'bg-indigo-50 border border-indigo-200'} text-sm sm:text-base text-slate-800 whitespace-pre-line leading-relaxed font-medium">
+              ${escapeHtml(notice.reason || 'No duty scheduled for this day.')}
+            </div>
+            <p class="text-[11px] text-slate-500 flex items-center gap-1.5">
+              <i data-lucide="info" class="w-3.5 h-3.5 shrink-0"></i>
+              Please read carefully before confirming. Your acknowledgment is recorded in the Admin log.
+            </p>
+            <button id="forced-off-ack-btn" type="button" disabled
+              onclick="acknowledgeOffDutyNotice('${escapeHtml(notice.id)}', '${escapeHtml(staffId)}', true)"
+              class="w-full py-3.5 rounded-xl font-black text-sm shadow-md transition-all opacity-60 cursor-not-allowed bg-slate-300 text-slate-700 flex items-center justify-center gap-2">
+              <i data-lucide="clock" class="w-4 h-4"></i>
+              <span>Please read (${waitSecs}s)...</span>
+            </button>
+          </div>
+        </div>
+      `, 'max-w-lg');
+
+      playAnnouncementChime();
+
+      let remain = waitSecs;
+      forcedAnnTimer = setInterval(() => {
+        remain -= 1;
+        const btn = document.getElementById('forced-off-ack-btn');
+        if (!btn) {
+          clearInterval(forcedAnnTimer);
+          forcedAnnTimer = null;
+          return;
+        }
+        if (remain <= 0) {
+          clearInterval(forcedAnnTimer);
+          forcedAnnTimer = null;
+          btn.disabled = false;
+          btn.className = `w-full py-3.5 rounded-xl font-black text-sm shadow-md transition-all ${btnCls} flex items-center justify-center gap-2`;
+          btn.innerHTML = `<i data-lucide="check-circle-2" class="w-4 h-4"></i><span>Noted / Mark as Seen</span>`;
+          if (window.lucide) lucide.createIcons();
+        } else {
+          btn.innerHTML = `<i data-lucide="clock" class="w-4 h-4"></i><span>Please read (${remain}s)...</span>`;
+          if (window.lucide) lucide.createIcons();
+        }
+      }, 1000);
+    }
+
+    function openForcedAnnouncementModal(ann, staffId, totalUnread) {
+      if (forcedAnnTimer) { clearInterval(forcedAnnTimer); forcedAnnTimer = null; }
+      activeForcedAnnId = `announcement:${ann.id}`;
+      modalBackdropLocked = true;
+      const isUrgent = ann.priority === 'Urgent';
+      const headerCls = isUrgent ? 'bg-rose-700 text-white' : 'bg-amber-500 text-slate-950';
+      const badgeCls = isUrgent ? 'bg-white/20 text-white' : 'bg-slate-950/15 text-slate-950';
+      const btnCls = isUrgent ? 'bg-rose-700 hover:bg-rose-800 text-white' : 'bg-emerald-700 hover:bg-emerald-800 text-white';
+      const waitSecs = isUrgent ? 5 : 4;
+
+      openModal(`
+        <div class="overflow-hidden rounded-2xl">
+          <div class="px-5 py-4 ${headerCls} flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-10 h-10 rounded-xl ${badgeCls} flex items-center justify-center shrink-0 animate-pulse">
+                <i data-lucide="${isUrgent ? 'shield-alert' : 'megaphone'}" class="w-5 h-5"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[10px] font-black uppercase tracking-wider opacity-90">${isUrgent ? 'URGENT STORE ANNOUNCEMENT' : 'IMPORTANT ANNOUNCEMENT'}</p>
+                <h3 class="text-base sm:text-lg font-black leading-tight truncate">${escapeHtml(ann.title)}</h3>
+              </div>
+            </div>
+            <span class="px-2.5 py-1 rounded-full ${badgeCls} text-[10px] font-black shrink-0">${totalUnread} unread</span>
+          </div>
+          <div class="p-5 sm:p-6 space-y-4">
+            <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span class="font-bold">${escapeHtml(ann.date || todayStr())}</span>
+              ${isUrgent ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-black text-[10px] uppercase">Required before Time-In / Daybook</span>` : ''}
+            </div>
+            <div class="p-4 rounded-2xl bg-slate-50 border ${isUrgent ? 'border-rose-200' : 'border-amber-200'} text-sm sm:text-base text-slate-800 whitespace-pre-line leading-relaxed font-medium">
+              ${escapeHtml(ann.message)}
+            </div>
+            <p class="text-[11px] text-slate-500 flex items-center gap-1.5">
+              <i data-lucide="info" class="w-3.5 h-3.5 shrink-0"></i>
+              Please read carefully before confirming. Your acknowledgment is recorded in the Admin log.
+            </p>
+            <button id="forced-ann-ack-btn" type="button" disabled
+              onclick="acknowledgeAnnouncement('${escapeHtml(ann.id)}', '${escapeHtml(staffId)}', true)"
+              class="w-full py-3.5 rounded-xl font-black text-sm shadow-md transition-all opacity-60 cursor-not-allowed bg-slate-300 text-slate-700 flex items-center justify-center gap-2">
+              <i data-lucide="clock" class="w-4 h-4"></i>
+              <span>Please read (${waitSecs}s)...</span>
+            </button>
+          </div>
+        </div>
+      `, 'max-w-lg');
+
+      playAnnouncementChime();
+
+      let remain = waitSecs;
+      forcedAnnTimer = setInterval(() => {
+        remain -= 1;
+        const btn = document.getElementById('forced-ann-ack-btn');
+        if (!btn) {
+          clearInterval(forcedAnnTimer);
+          forcedAnnTimer = null;
+          return;
+        }
+        if (remain <= 0) {
+          clearInterval(forcedAnnTimer);
+          forcedAnnTimer = null;
+          btn.disabled = false;
+          btn.className = `w-full py-3.5 rounded-xl font-black text-sm shadow-md transition-all ${btnCls} flex items-center justify-center gap-2`;
+          btn.innerHTML = `<i data-lucide="check-circle-2" class="w-4 h-4"></i><span>I Have Read / Mark as Seen</span>`;
+          if (window.lucide) lucide.createIcons();
+        } else {
+          btn.innerHTML = `<i data-lucide="clock" class="w-4 h-4"></i><span>Please read (${remain}s)...</span>`;
+          if (window.lucide) lucide.createIcons();
+        }
+      }, 1000);
+    }
+
+    function acknowledgeAnnouncement(annId, staffId, fromForcedModal = false) {
       const ann = (db.announcements || []).find(a => String(a.id) === String(annId));
       if (!ann) return;
       const ack = new Set(Array.isArray(ann.acknowledgedBy) ? ann.acknowledgedBy : []);
-      if (ack.has(staffId)) return;
-      ack.add(staffId);
-      ann.acknowledgedBy = Array.from(ack);
-      ann.updatedAt = new Date().toISOString();
-      addLog('Announcements', 'SEEN', `${currentUser?.name || staffId} read announcement "${ann.title}"`, true);
-      showToast('Marked as seen!', 'success');
+      if (!ack.has(staffId)) {
+        ack.add(staffId);
+        ann.acknowledgedBy = Array.from(ack);
+        ann.updatedAt = new Date().toISOString();
+        addLog('Announcements', 'SEEN', `${currentUser?.name || staffId} read announcement "${ann.title}"`, true);
+        showToast('Marked as seen!', 'success');
+      }
+      if (fromForcedModal) {
+        closeModal(true);
+      }
       renderStaffDashboard();
     }
 
@@ -2263,7 +2502,7 @@
                 Store Overview Dashboard
                 ${totalPending > 0 ? `<span class="px-2.5 py-0.5 rounded-full text-xs font-black bg-amber-400 text-amber-950">${totalPending} Action Needed</span>` : ''}
               </h2>
-              <p class="text-sm text-slate-500">Kabuuhan nga movement sang tindahan kag staff sa isa ka tan-aw.</p>
+              <p class="text-sm text-slate-500">Complete store and staff activity at a glance.</p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <button onclick="openAnnouncementModal()" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm">
@@ -2364,7 +2603,7 @@
             <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="users" class="w-4 h-4 text-emerald-600"></i> Staff Movement Breakdown (${escapeHtml(dt)})</h3>
-                <p class="text-xs text-slate-500">Attendance, Daybook remittance, kag Requests per staff.</p>
+                <p class="text-xs text-slate-500">Attendance, Daybook remittances, and Requests per staff.</p>
               </div>
               <button onclick="switchTab('staff')" class="text-xs font-bold text-emerald-700 hover:underline">Manage Staff →</button>
             </div>
@@ -2491,16 +2730,20 @@
       staffClockTimer = setInterval(updateClock, 1000);
     }
 
-    function acknowledgeOffDutyNotice(noticeId, staffId) {
+    function acknowledgeOffDutyNotice(noticeId, staffId, fromForcedModal = false) {
       const notice = (db.offDutyNotices || []).find(n => String(n.id) === String(noticeId));
       if (!notice) return;
       const ack = new Set(Array.isArray(notice.acknowledgedBy) ? notice.acknowledgedBy : []);
-      if (ack.has(staffId)) return;
-      ack.add(staffId);
-      notice.acknowledgedBy = Array.from(ack);
-      notice.updatedAt = new Date().toISOString();
-      addLog('Attendance', 'OFF_DUTY_ACK', `${currentUser?.name || staffId} acknowledged off-duty notice for ${notice.date}`, true);
-      showToast('Off-duty notice acknowledged!', 'success');
+      if (!ack.has(staffId)) {
+        ack.add(staffId);
+        notice.acknowledgedBy = Array.from(ack);
+        notice.updatedAt = new Date().toISOString();
+        addLog('Attendance', 'OFF_DUTY_ACK', `${currentUser?.name || staffId} acknowledged off-duty notice for ${notice.date}`, true);
+        showToast('Off-duty notice acknowledged!', 'success');
+      }
+      if (fromForcedModal) {
+        closeModal(true);
+      }
       renderStaffDashboard();
     }
 
@@ -2564,7 +2807,7 @@
              </div>`
           : `<div class="space-y-2.5">
                <button id="staff-timein-btn" onclick="staffTimeInNow('${staff.id}')" class="w-full py-5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold shadow-lg flex flex-col items-center justify-center gap-1 transition disabled:opacity-60 disabled:cursor-wait"><div class="flex items-center gap-2 text-lg sm:text-xl"><i data-lucide="clock" class="w-6 h-6"></i><span id="staff-timein-btn-label">TIME IN NOW</span></div><span id="staff-live-clock" class="text-xs sm:text-sm font-mono font-bold bg-white/15 px-3 py-0.5 rounded-full">--:-- --</span></button>
-               ${isGpsConfigured() ? `<p class="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 flex items-center justify-center gap-1.5"><i data-lucide="map-pin" class="w-3.5 h-3.5 shrink-0"></i> GPS Check Active: kinahanglan ara ka sa sulod sang <strong>${Math.round(Number(db.settings.gpsRadiusMeters || 100))} m</strong> halin sa tindahan.</p>` : ''}
+               ${isGpsConfigured() ? `<p class="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 flex items-center justify-center gap-1.5"><i data-lucide="map-pin" class="w-3.5 h-3.5 shrink-0"></i> GPS Check Active: You must be within <strong>${Math.round(Number(db.settings.gpsRadiusMeters || 100))} m</strong> of the store to Time In.</p>` : ''}
              </div>`;
 
       document.getElementById('app').innerHTML = `
@@ -2573,21 +2816,29 @@
             <div class="max-w-3xl mx-auto flex items-center justify-between">
               <div class="flex items-center gap-3">
                 <div class="w-10 h-10 rounded-xl bg-emerald-700 flex items-center justify-center font-extrabold text-lg">${escapeHtml(staff.name.charAt(0).toUpperCase())}</div>
-                <div><h1 class="font-bold text-base leading-tight">Maayong Adlaw, ${escapeHtml(staff.name)}!</h1><p class="text-xs text-emerald-200">J&amp;R Vegetables &amp; Spices Staff Portal</p></div>
+                <div><h1 class="font-bold text-base leading-tight">Good Day, ${escapeHtml(staff.name)}!</h1><p class="text-xs text-emerald-200">J&amp;R Vegetables &amp; Spices Staff Portal</p></div>
               </div>
               <button onclick="logout()" class="px-3 py-2 rounded-xl bg-emerald-800 hover:bg-red-600 text-xs font-semibold flex items-center gap-1.5"><i data-lucide="log-out" class="w-3.5 h-3.5"></i> Logout</button>
             </div>
           </header>
           <main class="flex-1 max-w-3xl w-full mx-auto p-4 sm:p-6 space-y-5">
 
-            ${myAnnouncements.length > 0 ? `
-              <section class="bg-white rounded-3xl border-2 border-emerald-500/40 shadow-md overflow-hidden">
-                <div class="px-5 py-3.5 bg-emerald-900 text-white flex items-center justify-between gap-2">
+            ${(() => {
+              if (myAnnouncements.length === 0) return '';
+              const unreadCount = myAnnouncements.filter(a => !(Array.isArray(a.acknowledgedBy) && a.acknowledgedBy.includes(staff.id))).length;
+              const hasUrgentUnread = myAnnouncements.some(a => a.priority === 'Urgent' && !(Array.isArray(a.acknowledgedBy) && a.acknowledgedBy.includes(staff.id)));
+              return `
+              <section class="bg-white rounded-3xl border-2 ${hasUrgentUnread ? 'border-rose-500 ring-2 ring-rose-200' : (unreadCount > 0 ? 'border-amber-400' : 'border-emerald-500/40')} shadow-md overflow-hidden">
+                <div class="px-5 py-3.5 ${hasUrgentUnread ? 'bg-rose-800' : 'bg-emerald-900'} text-white flex items-center justify-between gap-2">
                   <div class="flex items-center gap-2 font-extrabold text-sm">
-                    <i data-lucide="megaphone" class="w-4 h-4 text-amber-300"></i> Store Announcements
+                    <i data-lucide="${hasUrgentUnread ? 'shield-alert' : 'megaphone'}" class="w-4 h-4 text-amber-300"></i> Store Announcements
                   </div>
-                  <span class="text-xs font-bold text-emerald-200">${myAnnouncements.length} notice(s)</span>
+                  <div class="flex items-center gap-2">
+                    ${unreadCount > 0 ? `<span class="px-2.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black uppercase animate-pulse">${unreadCount} UNREAD</span>` : ''}
+                    <span class="text-xs font-bold ${hasUrgentUnread ? 'text-rose-100' : 'text-emerald-200'}">${myAnnouncements.length} notice(s)</span>
+                  </div>
                 </div>
+                ${hasUrgentUnread ? `<div class="px-5 py-2.5 bg-rose-50 border-b border-rose-200 text-xs font-bold text-rose-800 flex items-center gap-2"><i data-lucide="lock" class="w-3.5 h-3.5 shrink-0"></i> Time-In &amp; Daybook submission are locked until all URGENT announcements are marked as seen.</div>` : ''}
                 <div class="divide-y divide-slate-100">
                   ${myAnnouncements.map(a => {
                     const ackList = Array.isArray(a.acknowledgedBy) ? a.acknowledgedBy : [];
@@ -2597,27 +2848,29 @@
                       : a.priority === 'Important'
                         ? 'bg-amber-100 text-amber-900 border-amber-200'
                         : 'bg-emerald-50 text-emerald-800 border-emerald-200';
+                    const rowBg = isAck ? 'bg-white' : (a.priority === 'Urgent' ? 'bg-rose-50/70' : 'bg-amber-50/50');
                     return `
-                      <div class="p-4 sm:p-5 ${isAck ? 'bg-white' : 'bg-amber-50/40'} flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div class="p-4 sm:p-5 ${rowBg} flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                         <div class="space-y-1.5 min-w-0">
                           <div class="flex flex-wrap items-center gap-2">
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${pCls}">${escapeHtml(a.priority || 'Normal')}</span>
                             <span class="font-extrabold text-slate-900 text-sm">${escapeHtml(a.title)}</span>
                             <span class="text-[11px] text-slate-400">${escapeHtml(a.date)}</span>
+                            ${!isAck ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black uppercase">NEW</span>` : ''}
                           </div>
                           <p class="text-sm text-slate-700 whitespace-pre-line leading-relaxed">${escapeHtml(a.message)}</p>
                         </div>
                         <div class="shrink-0">
                           ${isAck
                             ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-800 text-[11px] font-bold"><i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i> Seen</span>`
-                            : `<button onclick="acknowledgeAnnouncement('${a.id}', '${staff.id}')" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black inline-flex items-center gap-1.5 shadow-sm"><i data-lucide="check" class="w-3.5 h-3.5"></i> Mark as Seen</button>`}
+                            : `<button onclick="acknowledgeAnnouncement('${a.id}', '${staff.id}')" class="px-3.5 py-2 rounded-xl ${a.priority === 'Urgent' ? 'bg-rose-700 hover:bg-rose-800' : 'bg-emerald-700 hover:bg-emerald-800'} text-white text-xs font-black inline-flex items-center gap-1.5 shadow-sm"><i data-lucide="check" class="w-3.5 h-3.5"></i> Mark as Seen</button>`}
                         </div>
                       </div>
                     `;
                   }).join('')}
                 </div>
-              </section>
-            ` : ''}
+              </section>`;
+            })()}
 
             ${(unreadWithdrawals.length > 0 || unreadAbsents.length > 0) ? `
               <section class="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-5 border-2 border-amber-400 shadow-xl space-y-3">
@@ -2692,7 +2945,13 @@
               <section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-rose-950 via-indigo-950 to-slate-950 text-white p-5 sm:p-6 border-2 border-amber-400 shadow-2xl space-y-3.5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400 text-amber-950 text-xs font-black uppercase tracking-wider shadow"><span class="w-2 h-2 rounded-full bg-rose-700 animate-ping"></span> OFF-DUTY / NO DUTY NOTICE</div>
-                  <span class="text-xs font-bold text-amber-200">${upcomingOffDuty.length} active notice(s)</span>
+                  <div class="flex items-center gap-2">
+                    ${(() => {
+                      const uCount = upcomingOffDuty.filter(n => !(Array.isArray(n.acknowledgedBy) && n.acknowledgedBy.includes(staff.id))).length;
+                      return uCount > 0 ? `<span class="px-2.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black uppercase animate-pulse">${uCount} UNREAD</span>` : '';
+                    })()}
+                    <span class="text-xs font-bold text-amber-200">${upcomingOffDuty.length} active notice(s)</span>
+                  </div>
                 </div>
                 <div class="space-y-2.5">
                   ${upcomingOffDuty.map(n => {
@@ -2705,6 +2964,7 @@
                           <div class="flex flex-wrap items-center gap-2">
                             <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isToday ? 'bg-rose-500 text-white' : 'bg-amber-300 text-amber-950'}">${isToday ? 'TODAY • NO DUTY' : 'UPCOMING • NO DUTY'}</span>
                             <span class="text-base sm:text-lg font-black text-white">${escapeHtml(formatDayName(n.date))} <span class="text-xs font-mono text-amber-200">(${escapeHtml(n.date)})</span></span>
+                            ${!isAck ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black uppercase">NEW</span>` : ''}
                           </div>
                           <p class="text-sm font-semibold text-amber-100">${escapeHtml(n.reason || 'No duty scheduled for this day.')}</p>
                         </div>
@@ -2772,7 +3032,7 @@
               </div>
               <div class="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 flex items-center gap-2 text-xs text-slate-600">
                 <i data-lucide="eye-off" class="w-4 h-4 text-emerald-700 shrink-0"></i>
-                <span><strong>Blind Count Mode:</strong> I-input lang ang actual nga kwarta, GCash/online, kag expenses. Si Admin lang makakita sang expected daybook kag mag-review.</span>
+                <span><strong>Blind Count Mode:</strong> Enter only your actual cash count, GCash/online payments, and expenses. Only Admin can view the expected daybook and review variances.</span>
               </div>
               ${renderDenomGridHtml('sdbk', {})}
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2897,6 +3157,7 @@
       recalcDaybookForm('sdbk');
       updateSyncStatusUI(db.settings?.cloudSyncUrl ? (syncState === 'syncing' ? 'syncing' : (db.settings?.lastSync ? 'synced' : 'idle')) : 'offline');
       if (window.lucide) lucide.createIcons();
+      setTimeout(() => maybeShowForcedAnnouncementModal(staff.id), 120);
       if (!todayStatus && !todayOffDuty) startStaffClock();
       else if (staffClockTimer) { clearInterval(staffClockTimer); staffClockTimer = null; }
     }
@@ -3109,6 +3370,12 @@
     }
 
     async function staffTimeInNow(staffId) {
+      const unreadUrgent = getUnreadUrgentAnnouncements(staffId);
+      if (unreadUrgent.length > 0) {
+        showToast('Please read and confirm the URGENT announcement before clocking in!', 'warning');
+        openForcedAnnouncementModal(unreadUrgent[0], staffId, getUnreadForcedAnnouncements(staffId).length);
+        return;
+      }
       const today = todayStr();
       const offDuty = getActiveOffDutyNoticeForDate(staffId, today);
       if (offDuty) {
@@ -3167,15 +3434,15 @@
                       <i data-lucide="map-pin-off" class="w-5 h-5"></i>
                     </div>
                     <div>
-                      <h3 class="text-lg font-extrabold text-slate-900">Malayo pa sa Tindahan!</h3>
+                      <h3 class="text-lg font-extrabold text-slate-900">Too Far from Store!</h3>
                       <p class="text-xs text-slate-500">Time In Blocked (GPS Geofence)</p>
                     </div>
                   </div>
                   <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
                 </div>
                 <p class="text-sm text-slate-700 leading-relaxed">
-                  Ara ka pa sa <strong class="text-rose-600">${formatDistance(dist)}</strong> halin sa store pin.
-                  Kinahanglan ara ka sa sulod sang <strong>${maxRadius} m</strong> para makapag-Time In.
+                  You are currently <strong class="text-rose-600">${formatDistance(dist)}</strong> away from the store pin.
+                  You must be within <strong>${maxRadius} m</strong> of the store to Time In.
                 </p>
                 <p class="text-xs text-slate-500 bg-slate-50 rounded-xl p-3 border border-slate-200">
                   GPS Accuracy: <strong>±${acc} m</strong><br />
@@ -3537,7 +3804,7 @@
 
           <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-xs text-emerald-900 space-y-1">
             <p class="font-bold">Safe Reset (Recommended):</p>
-            <p>Mag-add lang sang adjustment entry (IN/LOSS) para mag-<strong>0 bags / 0 kg</strong> ang remaining stock nga wala gina-delete ang old history.</p>
+            <p>Add an adjustment entry (IN/LOSS) to bring remaining stock to <strong>0 bags / 0 kg</strong> without deleting historical records.</p>
           </div>
 
           <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
@@ -3593,7 +3860,7 @@
     function confirmHardResetAllStock() {
       openConfirmModal(
         'Clear ALL Stock Movements?',
-        'Ma-delete gid tanan nga Stock Movement records (apil ang history kag cloud sync). Dili na ni ma-undo.',
+        'This will permanently delete all Stock Movement records (including history and cloud sync). This cannot be undone.',
         () => {
           const count = (db.stockMovements || []).length;
           (db.stockMovements || []).forEach(m => recordDeletedId('stockMovements', m.id));
@@ -3924,7 +4191,7 @@
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="map-pin" class="w-4 h-4 text-emerald-600"></i> GPS Geofence for Staff Time-In</h3>
-                <p class="text-xs text-slate-500">Para indi makapag-Time In ang staff samtang ara pa sila sa balay. I-save ang pin samtang ara ka sa tindahan.</p>
+                <p class="text-xs text-slate-500">Prevents staff from clocking in while still away from the store. Save the store pin while you are physically at the store.</p>
               </div>
               <label class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer">
                 <input id="gps-enabled-chk" type="checkbox" ${db.settings?.gpsEnabled ? 'checked' : ''} class="w-4 h-4 accent-emerald-700 rounded" />
@@ -4452,7 +4719,7 @@
         <div class="bg-slate-900 text-white rounded-2xl p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p class="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">Vyapar Cash in Hand (Kabuuhan / Running Balance)</p>
+              <p class="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">Vyapar Cash in Hand (Overall Running Balance)</p>
               <p class="text-3xl font-black text-emerald-300 mt-1">${formatPHP(b.netCashInHand)}</p>
               <p class="text-[11px] text-slate-400 mt-1">${escapeHtml(b.cashFilterNote)}</p>
             </div>
