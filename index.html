@@ -679,10 +679,10 @@
     let attendanceDate = todayStr();
     let payrollStart = firstDayOfMonthStr();
     let payrollEnd = todayStr();
-    let daybookDateFilter = '';
+    let daybookDateFilter = todayStr();
     let daybookStaffFilter = 'ALL';
     let daybookStatusFilter = 'ALL';
-    let auditSummaryRange = 'month';
+    let auditSummaryRange = 'today';
     let logSearch = '';
     let logModuleFilter = 'ALL';
     let logSearchRaf = null;
@@ -1895,7 +1895,8 @@
           </div>
           <div class="flex flex-wrap items-center gap-3 bg-white p-4 rounded-2xl border border-slate-200">
             <input type="date" value="${escapeHtml(daybookDateFilter)}" onchange="daybookDateFilter=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 text-sm font-semibold" />
-            ${daybookDateFilter ? `<button onclick="daybookDateFilter=''; renderActiveTab();" class="text-xs font-bold text-slate-500 hover:text-slate-900">Clear Date</button>` : ''}
+            <button onclick="daybookDateFilter=todayStr(); renderActiveTab();" class="px-3 py-1.5 rounded-xl text-xs font-bold border ${daybookDateFilter === todayStr() ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">Today</button>
+            <button onclick="daybookDateFilter=''; renderActiveTab();" class="px-3 py-1.5 rounded-xl text-xs font-bold border ${!daybookDateFilter ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">All Dates</button>
             <select onchange="daybookStaffFilter=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
               <option value="ALL" ${daybookStaffFilter === 'ALL' ? 'selected' : ''}>All Staff</option>
               ${db.staff.map(s => `<option value="${s.id}" ${daybookStaffFilter === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
