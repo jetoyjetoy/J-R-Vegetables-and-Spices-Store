@@ -86,6 +86,12 @@
       'Lasona'
     ];
     const DENOMINATIONS = [1000, 500, 200, 100, 50, 20, 10, 5, 1, 0.25];
+    const DEFAULT_VYAPAR_BANK_TOTAL = 1784165.46;
+    const DEFAULT_VYAPAR_BANKS = [
+      { name: 'RCBC', balance: 1532258.11 },
+      { name: 'BDO', balance: 157039.40 },
+      { name: 'Gcash', balance: 47821.82 }
+    ];
     const TOMBSTONE_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
     const CLOUD_LOG_CAP = 250;
 
@@ -762,8 +768,8 @@
           presentCutoffTime: safeData.settings?.presentCutoffTime || '08:30',
           systemCashOnHand: safeData.settings?.systemCashOnHand !== undefined ? Number(safeData.settings.systemCashOnHand) : 616400,
           vyaparCashInHandUpdatedAt: safeData.settings?.vyaparCashInHandUpdatedAt || null,
-          vyaparBankTotal: Number(safeData.settings?.vyaparBankTotal ?? 0),
-          vyaparBanks: Array.isArray(safeData.settings?.vyaparBanks) ? safeData.settings.vyaparBanks : [],
+          vyaparBankTotal: (Number(safeData.settings?.vyaparBankTotal || 0) > 0) ? Number(safeData.settings.vyaparBankTotal) : DEFAULT_VYAPAR_BANK_TOTAL,
+          vyaparBanks: (Array.isArray(safeData.settings?.vyaparBanks) && safeData.settings.vyaparBanks.length > 0) ? safeData.settings.vyaparBanks : DEFAULT_VYAPAR_BANKS.map(b => ({ ...b })),
           gpsEnabled: Boolean(safeData.settings?.gpsEnabled),
           storeLat: (safeData.settings?.storeLat !== undefined && safeData.settings?.storeLat !== null && safeData.settings?.storeLat !== '') ? Number(safeData.settings.storeLat) : null,
           storeLng: (safeData.settings?.storeLng !== undefined && safeData.settings?.storeLng !== null && safeData.settings?.storeLng !== '') ? Number(safeData.settings.storeLng) : null,
@@ -880,7 +886,7 @@
             ? Number(rem.settings.systemCashOnHand)
             : Number(loc.settings?.systemCashOnHand || 0),
           vyaparCashInHandUpdatedAt: rem.settings?.vyaparCashInHandUpdatedAt || loc.settings?.vyaparCashInHandUpdatedAt || null,
-          vyaparBankTotal: rem.settings?.vyaparBankTotal !== undefined ? Number(rem.settings.vyaparBankTotal) : Number(loc.settings?.vyaparBankTotal || 0),
+          vyaparBankTotal: Number(rem.settings?.vyaparBankTotal || 0) > 0 ? Number(rem.settings.vyaparBankTotal) : (Number(loc.settings?.vyaparBankTotal || 0) > 0 ? Number(loc.settings.vyaparBankTotal) : DEFAULT_VYAPAR_BANK_TOTAL),
           vyaparBanks: Array.isArray(rem.settings?.vyaparBanks) && rem.settings.vyaparBanks.length > 0 ? rem.settings.vyaparBanks : (Array.isArray(loc.settings?.vyaparBanks) ? loc.settings.vyaparBanks : []),
           gpsEnabled: rem.settings?.gpsEnabled !== undefined ? Boolean(rem.settings.gpsEnabled) : Boolean(loc.settings?.gpsEnabled),
           storeLat: rem.settings?.storeLat ?? loc.settings?.storeLat ?? null,
@@ -3921,6 +3927,61 @@
       };
     }
 
+    function openEditVyaparBanksModal() {
+      const banks = (Array.isArray(db.settings?.vyaparBanks) && db.settings.vyaparBanks.length > 0)
+        ? db.settings.vyaparBanks
+        : DEFAULT_VYAPAR_BANKS.map(b => ({ ...b }));
+      const total = Number(db.settings?.vyaparBankTotal || DEFAULT_VYAPAR_BANK_TOTAL);
+      openModal(`
+        <form onsubmit="saveVyaparBanks(event)" class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 class="text-lg font-extrabold text-slate-900">Edit Vyapar Bank Allocation</h3>
+              <p class="text-xs text-slate-500">Reference only — kept separate from System Cash on Hand.</p>
+            </div>
+            <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <div>
+            <label class="text-xs font-bold text-slate-600">Total Bank Balance (₱)</label>
+            <input id="vb-total" type="number" step="0.01" required value="${total.toFixed(2)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 font-bold text-slate-900" />
+          </div>
+          <div class="space-y-2" id="vb-rows">
+            ${banks.map((b, i) => `
+              <div class="grid grid-cols-5 gap-2 items-center">
+                <input type="text" data-vb-name="${i}" value="${escapeHtml(b.name)}" placeholder="Bank / Wallet" class="col-span-2 px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold" />
+                <input type="number" step="0.01" data-vb-bal="${i}" value="${Number(b.balance || 0).toFixed(2)}" placeholder="Balance" class="col-span-3 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold text-right" />
+              </div>
+            `).join('')}
+          </div>
+          <p class="text-[11px] text-slate-500">Any difference between Total Bank Balance and the listed banks shows automatically as <strong>Other / Unlisted</strong>.</p>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold hover:bg-slate-50">Cancel</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold">Save Banks</button>
+          </div>
+        </form>
+      `, 'max-w-md');
+    }
+
+    function saveVyaparBanks(e) {
+      e.preventDefault();
+      const total = Number(document.getElementById('vb-total')?.value || 0);
+      const nameInputs = document.querySelectorAll('[data-vb-name]');
+      const balInputs = document.querySelectorAll('[data-vb-bal]');
+      const updated = [];
+      nameInputs.forEach((inp, idx) => {
+        const name = (inp.value || '').trim();
+        const balance = Number(balInputs[idx]?.value || 0);
+        if (name) updated.push({ name, balance });
+      });
+      if (!db.settings) db.settings = {};
+      db.settings.vyaparBankTotal = total;
+      db.settings.vyaparBanks = updated;
+      addLog('Cash Audit', 'BANK_UPDATE', `Updated Vyapar bank allocation (Total: ${formatPHP(total)})`, true);
+      closeModal();
+      showToast('Bank balances saved!', 'success');
+      renderActiveTab();
+    }
+
     function renderCashTab(container) {
       const sum = getAdminDaybookSummary();
       const rangeLabels = { today: 'Today', '7d': 'Last 7 Days', month: 'This Month', all: 'All Time' };
@@ -3990,7 +4051,12 @@
                     <p class="text-[11px] font-extrabold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
                       <i data-lucide="landmark" class="w-3.5 h-3.5"></i> Vyapar Bank Balance Allocation (Reference Only — Separate from Cash In-Hand)
                     </p>
-                    <span class="text-sm font-black text-sky-300">${formatPHP(bankTotal)}</span>
+                    <div class="flex items-center gap-2">
+                      <span class="text-sm font-black text-sky-300">${formatPHP(bankTotal)}</span>
+                      <button type="button" onclick="openEditVyaparBanksModal()" class="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[10px] font-bold text-sky-200 inline-flex items-center gap-1">
+                        <i data-lucide="pencil" class="w-3 h-3"></i> Edit
+                      </button>
+                    </div>
                   </div>
                   <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     ${banks.map(b => `
