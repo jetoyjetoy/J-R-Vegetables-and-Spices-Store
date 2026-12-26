@@ -1296,12 +1296,7 @@
     }
 
     function onStaffDaybookDateChange() {
-      const dt = document.getElementById('sdbk-date')?.value || todayStr();
-      const exp = getVyaparDaybookForDate(dt);
-      const lbl = document.getElementById('sdbk-vyapar-exp-label');
-      const val = document.getElementById('sdbk-vyapar-exp-value');
-      if (lbl) lbl.textContent = `Expected Cash (Vyapar Daybook — ${dt}):`;
-      if (val) val.textContent = exp !== null ? formatPHP(exp) : 'Not synced yet';
+      // Blind count mode: expected Vyapar Daybook is hidden from staff until Admin review.
     }
 
     function recalcDaybookForm(prefix) {
@@ -1396,9 +1391,6 @@
         return;
       }
 
-      const vyaparExp = getVyaparDaybookForDate(date) ?? 0;
-      const variance = (totalCollected + expenses) - vyaparExp;
-
       const nowIso = new Date().toISOString();
       const rec = {
         id: uid('DBK'),
@@ -1406,12 +1398,12 @@
         staffId: staff.id,
         staffName: staff.name,
         shift,
-        expectedCollection: vyaparExp,
+        expectedCollection: 0,
         cashCounted,
         digitalTotal,
         expenses,
         totalCollected,
-        variance,
+        variance: 0,
         notes,
         denominations,
         status: 'Pending',
@@ -1428,7 +1420,7 @@
       addLog(
         'Cash Audit',
         'DAYBOOK_SUBMIT',
-        `${staff.name} (${shift}, ${date}) submitted Daybook for Admin review: Bills ${formatPHP(cashCounted)} + Digital ${formatPHP(digitalTotal)}, Exp ${formatPHP(expenses)}, Vyapar Daybook Exp ${formatPHP(vyaparExp)} | Bills: ${formatDenomSummary(denominations)}`,
+        `${staff.name} (${shift}, ${date}) submitted blind Daybook count for Admin review: Bills ${formatPHP(cashCounted)} + Digital ${formatPHP(digitalTotal)}, Exp ${formatPHP(expenses)} | Bills: ${formatDenomSummary(denominations)}`,
         true
       );
       showToast('Daybook submitted! Waiting for Admin approval & audit.', 'success');
@@ -2507,7 +2499,6 @@
       if (!staff) return logout();
 
       const today = todayStr();
-      const todayVyaparDaybook = getVyaparDaybookForDate(today);
       const todayEntry = getAttendanceEntry(today, staff.id);
       const todayStatus = todayEntry.status;
       const todayOffDuty = getActiveOffDutyNoticeForDate(staff.id, today);
@@ -2761,7 +2752,7 @@
               <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div class="flex items-center gap-2.5">
                   <div class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center"><i data-lucide="book-open-check" class="w-5 h-5"></i></div>
-                  <div><h2 class="font-bold text-slate-800 text-base">Daily Collection Daybook (Bills Counter)</h2><p class="text-xs text-slate-500">Submitted for Admin approval &amp; audit (based on Vyapar Daybook).</p></div>
+                  <div><h2 class="font-bold text-slate-800 text-base">Daily Collection Daybook (Bills Counter)</h2><p class="text-xs text-slate-500">Count your actual cash &amp; submit for Admin review.</p></div>
                 </div>
                 <button type="button" onclick="clearDaybookDenoms('sdbk')" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-red-50 hover:text-red-600 text-xs font-bold text-slate-600">Clear Bills</button>
               </div>
@@ -2769,9 +2760,9 @@
                 <div><label class="text-[11px] font-bold uppercase text-slate-500">Date</label><input id="sdbk-date" type="date" value="${today}" onchange="onStaffDaybookDateChange()" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold" /></div>
                 <div><label class="text-[11px] font-bold uppercase text-slate-500">Shift</label><select id="sdbk-shift" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-semibold"><option value="Morning">Morning</option><option value="Afternoon">Afternoon</option><option value="Closing" selected>Closing</option></select></div>
               </div>
-              <div class="bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between text-xs">
-                <span id="sdbk-vyapar-exp-label" class="font-bold text-emerald-950">Expected Cash (Vyapar Daybook — ${today}):</span>
-                <span id="sdbk-vyapar-exp-value" class="font-black text-emerald-800 text-sm">${todayVyaparDaybook !== null ? formatPHP(todayVyaparDaybook) : 'Not synced yet'}</span>
+              <div class="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 flex items-center gap-2 text-xs text-slate-600">
+                <i data-lucide="eye-off" class="w-4 h-4 text-emerald-700 shrink-0"></i>
+                <span><strong>Blind Count Mode:</strong> I-input lang ang actual nga kwarta, GCash/online, kag expenses. Si Admin lang makakita sang expected daybook kag mag-review.</span>
               </div>
               ${renderDenomGridHtml('sdbk', {})}
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
