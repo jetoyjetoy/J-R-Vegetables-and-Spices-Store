@@ -1,4 +1,3 @@
-```html
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -7,6 +6,8 @@
   <title>J&amp;R Vegetables and Spices Store</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
@@ -1711,9 +1712,14 @@
               </h2>
               <p class="text-sm text-slate-500">Enter expected collection during Review to approve, sync to <strong>Cash Audits</strong> &amp; notify staff of <strong>Short / Sobra / Balanced</strong>.</p>
             </div>
-            <button onclick="openDaybookModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
-              <i data-lucide="book-open-check" class="w-4 h-4"></i> New Daybook Entry
-            </button>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="openVyaparDbModal('sales')" class="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                <i data-lucide="database" class="w-4 h-4"></i> Import Vyapar (.vyb)
+              </button>
+              <button onclick="openDaybookModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                <i data-lucide="book-open-check" class="w-4 h-4"></i> New Daybook Entry
+              </button>
+            </div>
           </div>
           <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-slate-400">Approved Cash Bills</p><p class="text-xl font-black text-emerald-700 mt-1">${formatPHP(totalCash)}</p></div>
@@ -3115,7 +3121,14 @@
         <div class="space-y-6">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div><h2 class="text-2xl font-extrabold text-slate-900">Stock Movements</h2><p class="text-sm text-slate-500">Live stock connected to shipments (Stock In, Stock Out, and Shrinkage/Rebag Loss).</p></div>
-            <button onclick="openStockModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm"><i data-lucide="plus" class="w-4 h-4"></i> Record Movement</button>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="openVyaparDbModal('stock')" class="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                <i data-lucide="database" class="w-4 h-4"></i> Import Vyapar Stock Out
+              </button>
+              <button onclick="openStockModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                <i data-lucide="plus" class="w-4 h-4"></i> Record Movement
+              </button>
+            </div>
           </div>
           <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             ${summary.map(s => `<div class="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-sm"><p class="text-xs font-bold text-slate-700 truncate">${escapeHtml(s.item)}</p><p class="text-xl font-black ${s.remainingBags < 0 ? 'text-rose-600' : 'text-emerald-700'} mt-1">${s.remainingBags} <span class="text-xs font-normal text-slate-400">bags</span></p><p class="text-[11px] text-slate-500">${s.remainingKg.toFixed(1)} kg left</p>${s.lossBags > 0 || s.lossKg > 0 ? `<p class="text-[10px] font-bold text-amber-700 mt-0.5">Loss: ${s.lossBags} bg / ${s.lossKg.toFixed(1)} kg</p>` : ''}</div>`).join('')}
@@ -3280,35 +3293,59 @@
           <form id="csh-form" class="space-y-4">
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div><label class="text-xs font-bold text-slate-600">Date</label><input id="csh-date" type="date" required value="${existing ? existing.date : todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-              <div><label class="text-xs font-bold text-slate-600">Expected Cash (₱)</label><input id="csh-exp" type="number" step="0.01" value="${existing ? existing.expectedCash : 0}" oninput="calcAuditPreview()" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" /></div>
-              <div class="flex items-end"><button type="button" onclick="importDaybookIntoAuditModal()" class="w-full py-2 px-3 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold">Import Daybook</button></div>
+              <div><label class="text-xs font-bold text-slate-600">Expected Cash (₱)</label><input id="csh-exp" type="number" min="0" step="0.01" required value="${existing ? existing.expectedCash : 0}" oninput="calcAuditPreview()" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" /></div>
+              <div class="flex items-end"><button type="button" onclick="importDaybookIntoAuditModal()" class="w-full py-2 px-3 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-bold">Import Approved Daybook</button></div>
             </div>
-            <div class="grid grid-cols-3 sm:grid-cols-5 gap-2.5 bg-slate-50 p-3 rounded-xl border border-slate-200">${DENOMINATIONS.map(d => `<div><label class="text-[11px] font-bold text-slate-600">₱${d}</label><input type="number" min="0" step="1" data-denom="${d}" value="${denoms[d] || 0}" oninput="calcAuditPreview()" class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold" /></div>`).join('')}</div>
-            <div class="grid grid-cols-3 gap-2 bg-slate-900 text-white p-4 rounded-xl text-center"><div><p class="text-[10px] text-slate-400 uppercase">Actual</p><p id="a-act" class="text-base font-black">₱0.00</p></div><div><p class="text-[10px] text-slate-400 uppercase">Variance</p><p id="a-var" class="text-base font-black">₱0.00</p></div><div><p class="text-[10px] text-slate-400 uppercase">Status</p><p id="a-st" class="text-sm font-bold mt-0.5">BALANCED</p></div></div>
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+              ${DENOMINATIONS.map(d => `<div class="bg-slate-50 border border-slate-200 rounded-xl p-2.5"><label class="text-xs font-black text-slate-700 block mb-1">₱${d}</label><input type="number" min="0" data-denom="${d}" value="${denoms[d] || 0}" oninput="calcAuditPreview()" class="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-sm font-semibold text-center" /></div>`).join('')}
+            </div>
+            <div class="grid grid-cols-3 gap-2 bg-slate-900 text-white p-4 rounded-xl text-center">
+              <div><p class="text-[10px] text-slate-400 uppercase">Actual Cash</p><p id="ca-actual" class="text-base font-black text-emerald-300">₱0.00</p></div>
+              <div><p class="text-[10px] text-slate-400 uppercase">Variance</p><p id="ca-var" class="text-base font-black">₱0.00</p></div>
+              <div><p class="text-[10px] text-slate-400 uppercase">Status</p><p id="ca-status" class="text-sm font-extrabold mt-0.5">BALANCED</p></div>
+            </div>
             <div><label class="text-xs font-bold text-slate-600">Notes</label><input id="csh-notes" type="text" value="${existing ? escapeHtml(existing.notes || '') : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
             <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save Audit</button></div>
           </form>
         </div>
-      `, 'max-w-lg');
+      `, 'max-w-2xl');
+
       window.calcAuditPreview = () => {
         let actual = 0;
         document.querySelectorAll('[data-denom]').forEach(inp => { actual += Number(inp.dataset.denom) * Number(inp.value || 0); });
-        const expected = Number(document.getElementById('csh-exp').value || 0);
-        const variance = actual - expected;
-        document.getElementById('a-act').textContent = formatPHP(actual);
-        document.getElementById('a-var').textContent = formatPHP(variance);
-        document.getElementById('a-st').textContent = varianceStatusLabel(variance);
+        const exp = Number(document.getElementById('csh-exp')?.value || 0);
+        const variance = actual - exp;
+        document.getElementById('ca-actual').textContent = formatPHP(actual);
+        document.getElementById('ca-var').textContent = formatPHP(variance);
+        const stEl = document.getElementById('ca-status');
+        stEl.textContent = varianceStatusLabel(variance);
+        stEl.className = `text-sm font-extrabold mt-0.5 ${variance < 0 ? 'text-red-400' : variance > 0 ? 'text-emerald-300' : 'text-sky-300'}`;
       };
       calcAuditPreview();
+
       document.getElementById('csh-form').addEventListener('submit', (e) => {
         e.preventDefault();
-        const denomObj = {};
-        let actual = 0;
-        document.querySelectorAll('[data-denom]').forEach(inp => { const cnt = Number(inp.value || 0); denomObj[inp.dataset.denom] = cnt; actual += Number(inp.dataset.denom) * cnt; });
-        const expected = Number(document.getElementById('csh-exp').value || 0);
-        const rec = { id: existing ? existing.id : uid('AUD'), daybookId: existing?.daybookId || null, source: existing?.source || 'manual', date: document.getElementById('csh-date').value, auditor: currentUser.name, staffName: existing?.staffName || currentUser.name, expectedCash: expected, actualCash: actual, variance: actual - expected, notes: document.getElementById('csh-notes').value.trim(), denominations: denomObj, updatedAt: new Date().toISOString() };
-        if (existing) { const i = db.cashAudits.findIndex(a => a.id === existing.id); db.cashAudits[i] = rec; addLog('Cash Audit', 'EDIT', `Updated audit for ${rec.date}`); }
-        else { db.cashAudits.unshift(rec); addLog('Cash Audit', 'ADD', `Saved audit for ${rec.date}`); }
+        const denomObj = {}; let actual = 0;
+        document.querySelectorAll('[data-denom]').forEach(inp => { const c = Number(inp.value || 0); denomObj[inp.dataset.denom] = c; actual += Number(inp.dataset.denom) * c; });
+        const exp = Number(document.getElementById('csh-exp').value || 0);
+        const rec = {
+          id: existing ? existing.id : uid('AUD'),
+          daybookId: existing?.daybookId || undefined,
+          source: existing?.source || 'manual',
+          date: document.getElementById('csh-date').value,
+          auditor: currentUser.name,
+          staffName: existing?.staffName || currentUser.name,
+          shift: existing?.shift || 'Manual',
+          expectedCash: exp,
+          actualCash: actual,
+          digitalTotal: existing?.digitalTotal || 0,
+          expenses: existing?.expenses || 0,
+          variance: actual - exp,
+          notes: document.getElementById('csh-notes').value.trim(),
+          denominations: denomObj
+        };
+        if (existing) { const i = db.cashAudits.findIndex(a => a.id === existing.id); db.cashAudits[i] = rec; addLog('Cash Audit', 'EDIT', `Updated cash audit (${rec.date}) Actual ${formatPHP(actual)} | Bills: ${formatDenomSummary(denomObj)}`); }
+        else { db.cashAudits.unshift(rec); addLog('Cash Audit', 'ADD', `Saved cash audit (${rec.date}) Actual ${formatPHP(actual)} | Bills: ${formatDenomSummary(denomObj)}`); }
         saveDB(); closeModal(); showToast('Cash audit saved!', 'success'); renderActiveTab();
       });
     }
@@ -3317,166 +3354,109 @@
       const target = db.cashAudits.find(a => a.id === id);
       openConfirmModal(
         'Delete Cash Audit?',
-        `Delete cash audit ${target ? `(${target.date} • ${target.staffName || target.auditor || 'Audit'})` : id}?`,
+        `Delete cash audit ${target ? `(${target.date}, Actual ${formatPHP(target.actualCash)})` : id}?`,
         () => {
           recordDeletedId('cashAudits', id);
           db.cashAudits = db.cashAudits.filter(a => a.id !== id);
           addLog('Cash Audit', 'DELETE', `Deleted cash audit ${id}`, true);
-          showToast('Audit deleted.', 'info');
+          showToast('Cash audit deleted.', 'info');
           renderActiveTab();
         }
       );
     }
 
-    function fallbackCopyText(text) {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      try {
-        document.execCommand('copy');
-        showToast('Copied login credentials!', 'success');
-      } catch (_) {
-        showToast(text, 'info');
-      }
-      ta.remove();
-    }
-
-    function copyStaffLoginById(staffId) {
-      const usr = (db.users || []).find(u => u.staffId === staffId);
-      if (!usr) return showToast('Account not found.', 'error');
-      const text = `Username: ${usr.username} | Password: ${usr.password}`;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text)
-          .then(() => showToast('Copied login credentials!', 'success'))
-          .catch(() => fallbackCopyText(text));
-      } else {
-        fallbackCopyText(text);
-      }
-    }
-
-    function openQuickPasswordResetModal(staffId) {
-      const stf = db.staff.find(s => s.id === staffId);
-      if (!stf) return;
-      let usr = (db.users || []).find(u => u.staffId === staffId);
-      if (!usr) {
-        usr = {
-          id: `USR-${stf.id}`,
-          username: (stf.username || stf.name.toLowerCase().replace(/\s+/g, '')),
-          password: '1234',
-          role: 'staff',
-          name: stf.name,
-          staffId: stf.id
-        };
-        db.users.push(usr);
-      }
-
-      openModal(`
-        <div class="p-6 space-y-4">
-          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-            <div>
-              <h3 class="text-lg font-extrabold">Quick Password Reset • ${escapeHtml(stf.name)}</h3>
-              <p class="text-xs text-slate-500">Username: <strong class="font-mono">${escapeHtml(usr.username)}</strong></p>
-            </div>
-            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
-          </div>
-          <form id="quick-reset-form" class="space-y-4">
-            <div>
-              <label class="text-xs font-bold text-slate-600">Current Password</label>
-              <p class="mt-1 px-3 py-2 rounded-xl bg-slate-100 font-mono text-sm font-bold text-slate-700">${escapeHtml(usr.password)}</p>
-            </div>
-            <div>
-              <label class="text-xs font-bold text-slate-600">New Password</label>
-              <input id="qr-new-pass" type="text" required minlength="3" placeholder="Enter new password (e.g. 1234)" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-mono font-bold" />
-            </div>
-            <div class="flex flex-wrap gap-2">
-              <button type="button" onclick="document.getElementById('qr-new-pass').value='1234'" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold">Set Default (1234)</button>
-              <button type="button" onclick="document.getElementById('qr-new-pass').value=String(Math.floor(1000+Math.random()*9000))" class="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold">Generate 4-Digit PIN</button>
-            </div>
-            <div class="flex justify-end gap-2 pt-2">
-              <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
-              <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold">Reset Password</button>
-            </div>
-          </form>
-        </div>
-      `, 'max-w-md');
-
-      document.getElementById('quick-reset-form').addEventListener('submit', (e) => {
-        e.preventDefault();
-        const newPass = document.getElementById('qr-new-pass').value.trim();
-        if (newPass.length < 3) return showToast('Password must be at least 3 characters.', 'error');
-        usr.password = newPass;
-        addLog('Staff', 'PASSWORD_RESET', `Reset password for ${stf.name} (${usr.username})`, true);
-        closeModal();
-        showToast(`Password for ${stf.name} updated!`, 'success');
-        renderActiveTab();
-      });
-    }
-
     function renderStaffTab(container) {
-      const attDate = attendanceDate;
       const cutoffTime = db.settings?.presentCutoffTime || '08:30';
-      const cutoffFormatted = formatTime12Hr(cutoffTime);
-      const pendingWd = (db.withdrawalRequests || []).filter(r => r.status === 'Pending');
-      const pendingAbs = (db.absentRequests || []).filter(r => r.status === 'Pending');
-      const activeNotices = (db.offDutyNotices || []).slice().sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
-      const activeStaffIds = db.staff.filter(s => s.active !== false).map(s => s.id);
+      const pendingWithdrawals = (db.withdrawalRequests || []).filter(r => r.status === 'Pending');
+      const pendingAbsents = (db.absentRequests || []).filter(r => r.status === 'Pending');
+      const totalActivePending = pendingWithdrawals.length + pendingAbsents.length;
+      const offDutyList = (db.offDutyNotices || []).slice().sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+      const totalStaffIds = db.staff.filter(s => s.active !== false).map(s => s.id);
+      const payrollRows = db.staff.map(s => calcStaffPayroll(s, payrollStart, payrollEnd));
 
       container.innerHTML = `
         <div class="space-y-6">
           <div class="flex flex-wrap items-center justify-between gap-3">
-            <div><h2 class="text-2xl font-extrabold text-slate-900">Staff, Attendance &amp; Payroll</h2><p class="text-sm text-slate-500">Manage staff accounts, cash advance/absent approvals, off-duty notices, and payslips.</p></div>
+            <div><h2 class="text-2xl font-extrabold text-slate-900">Staff, Attendance &amp; Payroll</h2><p class="text-sm text-slate-500">Manage staff profiles, login accounts, daily check-in, off-duty notices, and requests.</p></div>
             <div class="flex flex-wrap gap-2">
-              <button onclick="openAnnouncementModal()" class="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm"><i data-lucide="megaphone" class="w-4 h-4"></i> Post Announcement</button>
               <button onclick="openOffDutyNoticeModal()" class="px-4 py-2.5 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm"><i data-lucide="bell-ring" class="w-4 h-4"></i> Notify Off-Duty</button>
-              <button onclick="openBonusValeModal()" class="px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm"><i data-lucide="coins" class="w-4 h-4"></i> Bonus / Vale</button>
-              <button onclick="openStaffModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm"><i data-lucide="user-plus" class="w-4 h-4"></i> Add Staff</button>
+              <button onclick="openStaffModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm"><i data-lucide="user-plus" class="w-4 h-4"></i> Add Staff Member</button>
             </div>
           </div>
 
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="key-round" class="w-4 h-4 text-emerald-600"></i> Staff Accounts &amp; Login Credentials</h3>
-                <p class="text-xs text-slate-500">Show/hide password, copy login details, or do a quick password reset.</p>
+          <section class="bg-white rounded-2xl border ${totalActivePending > 0 ? 'border-amber-300' : 'border-slate-200'} shadow-sm overflow-hidden">
+            <div class="px-5 py-3.5 ${totalActivePending > 0 ? 'bg-amber-50 border-b border-amber-200' : 'bg-slate-50 border-b border-slate-100'} flex items-center justify-between">
+              <h3 class="font-bold text-slate-900 flex items-center gap-2">
+                <i data-lucide="inbox" class="w-4 h-4 text-amber-600"></i> Pending Staff Requests
+                <span class="px-2 py-0.5 rounded-full text-[11px] font-black ${totalActivePending > 0 ? 'bg-amber-400 text-amber-950' : 'bg-slate-200 text-slate-600'}">${totalActivePending} Pending</span>
+              </h3>
+            </div>
+            <div class="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-100">
+              <div class="p-4 space-y-2.5">
+                <p class="text-xs font-extrabold uppercase tracking-wider text-amber-800">Cash Advance (Vale) Requests</p>
+                ${(db.withdrawalRequests || []).length === 0 ? '<p class="text-xs text-slate-400">No cash advance requests.</p>' : (db.withdrawalRequests || []).slice(0, 8).map(r => `
+                  <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                    <div>
+                      <p class="font-bold text-slate-800">${escapeHtml(r.staffName)} — <span class="text-amber-700">${formatPHP(r.amount)}</span></p>
+                      <p class="text-slate-500">${escapeHtml(r.date)} ${r.note ? `• ${escapeHtml(r.note)}` : ''}</p>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                      ${r.status === 'Pending'
+                        ? `<button onclick="approveWithdrawalRequest('${r.id}')" class="px-2 py-1 rounded-lg bg-emerald-700 text-white font-bold">Approve</button>
+                           <button onclick="rejectWithdrawalRequest('${r.id}')" class="px-2 py-1 rounded-lg bg-rose-600 text-white font-bold">Reject</button>`
+                        : `<span class="px-2 py-0.5 rounded-full font-bold ${r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'}">${escapeHtml(r.status)}</span>`}
+                      <button onclick="deleteWithdrawalRequest('${r.id}')" class="p-1 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                    </div>
+                  </div>
+                `).join('')}
               </div>
-              <span class="text-xs text-slate-400 font-semibold">${db.staff.length} staff</span>
+              <div class="p-4 space-y-2.5">
+                <p class="text-xs font-extrabold uppercase tracking-wider text-rose-800">Absent / Leave Requests</p>
+                ${(db.absentRequests || []).length === 0 ? '<p class="text-xs text-slate-400">No absent/leave requests.</p>' : (db.absentRequests || []).slice(0, 8).map(r => `
+                  <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                    <div>
+                      <p class="font-bold text-slate-800">${escapeHtml(r.staffName)} — <span class="text-rose-700">${escapeHtml(r.date)}</span></p>
+                      <p class="text-slate-500">${escapeHtml(r.reason || '-')}</p>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                      ${r.status === 'Pending'
+                        ? `<button onclick="approveAbsentRequest('${r.id}')" class="px-2 py-1 rounded-lg bg-emerald-700 text-white font-bold">Approve</button>
+                           <button onclick="rejectAbsentRequest('${r.id}')" class="px-2 py-1 rounded-lg bg-rose-600 text-white font-bold">Reject</button>`
+                        : `<span class="px-2 py-0.5 rounded-full font-bold ${r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'}">${escapeHtml(r.status)}</span>`}
+                      <button onclick="deleteAbsentRequest('${r.id}')" class="p-1 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </section>
+
+          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="calendar-check" class="w-4 h-4 text-emerald-600"></i> Daily Attendance Sheet</h3>
+              <div class="flex flex-wrap items-center gap-2">
+                <label class="text-xs font-bold text-slate-500">Cutoff:</label>
+                <input type="time" value="${escapeHtml(cutoffTime)}" onchange="updatePresentCutoff(this.value)" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold" />
+                <label class="text-xs font-bold text-slate-500 ml-2">Date:</label>
+                <input type="date" value="${attendanceDate}" onchange="attendanceDate=this.value; renderActiveTab();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold" />
+              </div>
             </div>
             <div class="overflow-x-auto">
               <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100">
-                  <tr>
-                    <th class="text-left px-4 py-2.5">Staff</th>
-                    <th class="text-left px-4 py-2.5">Username</th>
-                    <th class="text-left px-4 py-2.5">Password</th>
-                    <th class="text-right px-4 py-2.5">Daily Rate</th>
-                    <th class="text-right px-4 py-2.5">Actions</th>
-                  </tr>
-                </thead>
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100"><tr><th class="text-left px-4 py-2.5">Staff</th><th class="text-center px-3 py-2.5">Time In</th><th class="text-center px-3 py-2.5">Status</th><th class="text-right px-4 py-2.5">Quick Mark</th></tr></thead>
                 <tbody class="divide-y divide-slate-100">
-                  ${db.staff.map(stf => {
-                    const usr = (db.users || []).find(u => u.staffId === stf.id);
-                    const uname = usr?.username || stf.username || '-';
-                    const upass = usr?.password || '';
-                    const spanId = `stf-pass-${stf.id}`;
+                  ${db.staff.map(s => {
+                    const entry = getAttendanceEntry(attendanceDate, s.id);
+                    const status = entry.status;
                     return `
                       <tr>
-                        <td class="px-4 py-3 font-bold text-slate-800">${escapeHtml(stf.name)}</td>
-                        <td class="px-4 py-3 font-mono text-xs text-slate-700">${escapeHtml(uname)}</td>
-                        <td class="px-4 py-3">
-                          <div class="inline-flex items-center gap-1.5">
-                            <span id="${spanId}" data-secret="${escapeHtml(upass)}" data-visible="false" class="font-mono text-xs font-bold text-slate-700">••••••••</span>
-                            ${upass ? `<button type="button" onclick="toggleMaskedText('${spanId}', this)" title="Show/Hide" class="p-1 rounded hover:bg-slate-100 text-slate-500"><i data-lucide="eye" class="w-3.5 h-3.5"></i></button>` : ''}
-                          </div>
-                        </td>
-                        <td class="px-4 py-3 text-right font-semibold text-emerald-700">${formatPHP(stf.rate)}</td>
-                        <td class="px-4 py-3 text-right whitespace-nowrap">
-                          ${upass ? `<button type="button" onclick="copyStaffLoginById('${escapeHtml(stf.id)}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold mr-1">Copy</button>` : ''}
-                          <button type="button" onclick="openQuickPasswordResetModal('${stf.id}')" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold mr-1">Reset Pass</button>
-                          <button type="button" onclick="openStaffModal('${stf.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                        <td class="px-4 py-2.5 font-bold">${escapeHtml(s.name)}</td>
+                        <td class="px-3 py-2.5 text-center font-mono text-xs">${entry.timeIn ? formatTime12Hr(entry.timeIn) : '--:--'}</td>
+                        <td class="px-3 py-2.5 text-center">${status ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${status === 'Present' ? 'bg-emerald-100 text-emerald-800' : status === 'Half Day' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700'}">${status}</span>` : '<span class="text-xs text-slate-400">Unmarked</span>'}</td>
+                        <td class="px-4 py-2.5 text-right whitespace-nowrap">
+                          <button onclick="adminMarkAttendance('${attendanceDate}', '${s.id}', 'Present')" class="px-2.5 py-1 rounded-lg text-xs font-bold ${status === 'Present' ? 'bg-emerald-700 text-white' : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'} mr-1">Present</button>
+                          <button onclick="adminMarkAttendance('${attendanceDate}', '${s.id}', 'Half Day')" class="px-2.5 py-1 rounded-lg text-xs font-bold ${status === 'Half Day' ? 'bg-amber-500 text-white' : 'bg-amber-50 text-amber-800 hover:bg-amber-100'} mr-1">Half Day</button>
+                          <button onclick="adminMarkAttendance('${attendanceDate}', '${s.id}', 'Absent')" class="px-2.5 py-1 rounded-lg text-xs font-bold ${status === 'Absent' ? 'bg-red-600 text-white' : 'bg-red-50 text-red-700 hover:bg-red-100'}">Absent</button>
                         </td>
                       </tr>
                     `;
@@ -3484,191 +3464,123 @@
                 </tbody>
               </table>
             </div>
-          </div>
+          </section>
 
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between"><h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="hand-coins" class="w-4 h-4 text-amber-600"></i> Cash Advance (Vale) Requests ${pendingWd.length > 0 ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">${pendingWd.length} Pending</span>` : ''}</h3></div>
-            <div class="overflow-x-auto max-h-64 overflow-y-auto">
-              <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Staff</th><th class="text-right px-4 py-2.5">Amount</th><th class="text-left px-4 py-2.5">Note</th><th class="text-center px-4 py-2.5">Status</th><th class="text-right px-4 py-2.5">Action</th></tr></thead>
-                <tbody class="divide-y divide-slate-100">${(db.withdrawalRequests || []).length === 0 ? '<tr><td colspan="6" class="px-4 py-6 text-center text-slate-400 text-xs">No cash advance requests yet.</td></tr>' : (db.withdrawalRequests || []).map(r => {
-                  const stCls = r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800';
-                  return `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(r.date)}</td><td class="px-4 py-2.5 font-bold">${escapeHtml(r.staffName)}</td><td class="px-4 py-2.5 text-right font-black text-amber-700">${formatPHP(r.amount)}</td><td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(r.note || '-')}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${stCls}">${escapeHtml(r.status)}</span></td><td class="px-4 py-2.5 text-right whitespace-nowrap">${r.status === 'Pending' ? `<button onclick="approveWithdrawalRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold mr-1">Approve</button><button onclick="rejectWithdrawalRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-red-600 text-white text-xs font-bold mr-1">Reject</button>` : ''}<button onclick="deleteWithdrawalRequest('${r.id}')" class="p-1 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button></td></tr>`;
-                }).join('')}</tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between"><h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="calendar-x" class="w-4 h-4 text-rose-600"></i> Absent / Leave Requests ${pendingAbs.length > 0 ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700">${pendingAbs.length} Pending</span>` : ''}</h3></div>
-            <div class="overflow-x-auto max-h-64 overflow-y-auto">
-              <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Staff</th><th class="text-left px-4 py-2.5">Reason</th><th class="text-center px-4 py-2.5">Status</th><th class="text-right px-4 py-2.5">Action</th></tr></thead>
-                <tbody class="divide-y divide-slate-100">${(db.absentRequests || []).length === 0 ? '<tr><td colspan="5" class="px-4 py-6 text-center text-slate-400 text-xs">No absent requests yet.</td></tr>' : (db.absentRequests || []).map(r => {
-                  const stCls = r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800';
-                  return `<tr><td class="px-4 py-2.5 whitespace-nowrap font-bold">${escapeHtml(r.date)}</td><td class="px-4 py-2.5 font-bold">${escapeHtml(r.staffName)}</td><td class="px-4 py-2.5 text-xs text-slate-600 max-w-xs">${escapeHtml(r.reason)}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${stCls}">${escapeHtml(r.status)}</span></td><td class="px-4 py-2.5 text-right whitespace-nowrap">${r.status === 'Pending' ? `<button onclick="approveAbsentRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold mr-1">Approve</button><button onclick="rejectAbsentRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-red-600 text-white text-xs font-bold mr-1">Reject</button>` : ''}<button onclick="deleteAbsentRequest('${r.id}')" class="p-1 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button></td></tr>`;
-                }).join('')}</tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between"><h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="bell-ring" class="w-4 h-4 text-indigo-600"></i> Scheduled Off-Duty Notices (${activeNotices.length})</h3><button onclick="openOffDutyNoticeModal()" class="text-xs font-bold text-indigo-700 hover:underline">+ New Notice</button></div>
-            <div class="overflow-x-auto max-h-56 overflow-y-auto">
-              <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Staff</th><th class="text-left px-4 py-2.5">Reason</th><th class="text-center px-4 py-2.5">Seen Status</th><th class="text-right px-4 py-2.5">Action</th></tr></thead>
-                <tbody class="divide-y divide-slate-100">${activeNotices.length === 0 ? '<tr><td colspan="5" class="px-4 py-6 text-center text-slate-400 text-xs">No off-duty notices posted.</td></tr>' : activeNotices.map(n => {
-                  const ackIds = Array.isArray(n.acknowledgedBy) ? n.acknowledgedBy : [];
-                  const isAll = n.staffId === 'ALL';
-                  const targetIds = isAll ? activeStaffIds : [n.staffId];
-                  const seenCount = targetIds.filter(id => ackIds.includes(id)).length;
-                  return `<tr><td class="px-4 py-2.5 font-bold whitespace-nowrap">${escapeHtml(n.date)}</td><td class="px-4 py-2.5 font-semibold">${escapeHtml(n.staffName || (isAll ? 'All Staff' : 'Staff'))}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(n.reason)}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${seenCount > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">${isAll ? `${seenCount}/${targetIds.length} Seen` : (seenCount > 0 ? 'Seen' : 'Unseen')}</span></td><td class="px-4 py-2.5 text-right"><button onclick="deleteOffDutyNotice('${n.id}')" class="p-1 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button></td></tr>`;
-                }).join('')}</tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <div><h3 class="font-bold text-slate-800">Daily Attendance (${attDate})</h3><p class="text-xs text-slate-500">Present cutoff: <strong>${cutoffFormatted}</strong></p></div>
-              <div class="flex flex-wrap items-center gap-2">
-                <label class="text-xs font-bold text-slate-500">Present Cutoff:</label>
-                <input type="time" value="${escapeHtml(cutoffTime)}" onchange="updatePresentCutoff(this.value)" class="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold bg-amber-50 text-amber-900" />
-                <input type="date" value="${attDate}" onchange="attendanceDate=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 text-sm font-semibold" />
-              </div>
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              ${db.staff.map(stf => {
-                const entry = getAttendanceEntry(attDate, stf.id);
-                const st = entry.status;
-                const offDuty = getActiveOffDutyNoticeForDate(stf.id, attDate);
-                return `
-                  <div class="border border-slate-200 rounded-xl p-3.5 bg-slate-50 space-y-2.5">
-                    <div class="flex items-center justify-between">
-                      <span class="font-bold text-sm">${escapeHtml(stf.name)}</span>
-                      <div class="flex items-center gap-1.5">
-                        ${offDuty ? `<span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">No Duty</span>` : ''}
-                        <span class="text-[11px] text-slate-500 font-semibold">${formatPHP(stf.rate)}/day</span>
-                      </div>
-                    </div>
-                    <div class="flex items-center justify-between gap-2 text-xs">
-                      <label class="text-[11px] font-bold text-slate-500 uppercase">Time In:</label>
-                      <input type="time" value="${escapeHtml(entry.timeIn || '')}" ${st === 'Absent' ? 'disabled' : ''} onchange="adminUpdateTimeIn('${attDate}','${stf.id}',this.value)" class="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-bold font-mono" />
-                      <span class="text-[11px] font-bold text-emerald-700">${entry.timeIn ? formatTime12Hr(entry.timeIn) : '--:--'}</span>
-                    </div>
-                    <div class="grid grid-cols-3 gap-1.5">${['Present', 'Half Day', 'Absent'].map(opt => `<button onclick="adminSetAttendance('${attDate}','${stf.id}','${opt}')" class="py-1.5 px-1 rounded-lg text-[11px] font-bold border transition ${st === opt ? (opt === 'Present' ? 'bg-emerald-600 text-white border-emerald-700' : opt === 'Half Day' ? 'bg-amber-500 text-white border-amber-600' : 'bg-red-600 text-white border-red-700') : 'bg-white text-slate-600 border-slate-200'}">${opt}</button>`).join('')}</div>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          </div>
-
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-              <div><h3 class="font-bold text-slate-800">Payroll Calculation</h3></div>
+          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="wallet" class="w-4 h-4 text-emerald-600"></i> Payroll Summary</h3>
               <div class="flex items-center gap-2">
-                <input type="date" value="${payrollStart}" onchange="payrollStart=this.value; renderActiveTab();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold" />
+                <input type="date" value="${payrollStart}" onchange="payrollStart=this.value; renderActiveTab();" class="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold" />
                 <span class="text-slate-400 text-xs">to</span>
-                <input type="date" value="${payrollEnd}" onchange="payrollEnd=this.value; renderActiveTab();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold" />
+                <input type="date" value="${payrollEnd}" onchange="payrollEnd=this.value; renderActiveTab();" class="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold" />
               </div>
             </div>
             <div class="overflow-x-auto">
               <table class="w-full text-sm">
                 <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100"><tr><th class="text-left px-4 py-3">Staff</th><th class="text-right px-3 py-3">Rate</th><th class="text-center px-3 py-3">P / HD / A</th><th class="text-right px-3 py-3">Gross</th><th class="text-right px-3 py-3">Bonus</th><th class="text-right px-3 py-3">Vale</th><th class="text-right px-3 py-3">Net Pay</th><th class="text-right px-4 py-3">Actions</th></tr></thead>
-                <tbody class="divide-y divide-slate-100">${db.staff.map(stf => {
-                  const p = calcStaffPayroll(stf, payrollStart, payrollEnd);
-                  return `<tr><td class="px-4 py-3 font-bold">${escapeHtml(stf.name)}</td><td class="px-3 py-3 text-right">${formatPHP(p.rate)}</td><td class="px-3 py-3 text-center text-xs"><span class="text-emerald-700 font-bold">${p.presentDays}</span> / <span class="text-amber-600 font-bold">${p.halfDays}</span> / <span class="text-red-500 font-bold">${p.absentDays}</span></td><td class="px-3 py-3 text-right">${formatPHP(p.grossPay)}</td><td class="px-3 py-3 text-right text-blue-600">+${formatPHP(p.totalBonus)}</td><td class="px-3 py-3 text-right text-red-600">-${formatPHP(p.totalVale)}</td><td class="px-3 py-3 text-right font-black text-emerald-800">${formatPHP(p.netPay)}</td><td class="px-4 py-3 text-right whitespace-nowrap"><button onclick="openPayslipModal('${stf.id}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-bold mr-1">Payslip</button><button onclick="openStaffModal('${stf.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button></td></tr>`;
-                }).join('')}</tbody>
+                <tbody class="divide-y divide-slate-100">
+                  ${payrollRows.map(p => `
+                    <tr>
+                      <td class="px-4 py-3 font-bold">${escapeHtml(p.staff.name)}</td>
+                      <td class="px-3 py-3 text-right">${formatPHP(p.rate)}</td>
+                      <td class="px-3 py-3 text-center text-xs font-bold">${p.presentDays} / ${p.halfDays} / ${p.absentDays}</td>
+                      <td class="px-3 py-3 text-right">${formatPHP(p.grossPay)}</td>
+                      <td class="px-3 py-3 text-right text-blue-600 font-semibold">+${formatPHP(p.totalBonus)}</td>
+                      <td class="px-3 py-3 text-right text-red-600 font-semibold">-${formatPHP(p.totalVale)}</td>
+                      <td class="px-3 py-3 text-right font-black text-emerald-800">${formatPHP(p.netPay)}</td>
+                      <td class="px-4 py-3 text-right whitespace-nowrap">
+                        <button onclick="openBonusValeModal('${p.staff.id}', 'Bonus')" class="px-2 py-1 rounded-lg bg-blue-50 text-blue-700 text-[11px] font-bold mr-1">+Bonus</button>
+                        <button onclick="openBonusValeModal('${p.staff.id}', 'Vale')" class="px-2 py-1 rounded-lg bg-red-50 text-red-700 text-[11px] font-bold mr-1">+Vale</button>
+                        <button onclick="openPayslipModal('${p.staff.id}')" class="px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[11px] font-bold mr-1">Payslip</button>
+                        <button onclick="openStaffModal('${p.staff.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                        <button onclick="deleteStaff('${p.staff.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
               </table>
             </div>
-          </div>
+          </section>
 
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between"><h3 class="font-bold text-slate-800">Bonus &amp; Vale History</h3><span class="text-xs text-slate-400">${db.bonusValeHistory.length} entries</span></div>
-            <div class="overflow-x-auto max-h-64 overflow-y-auto">
-              <table class="w-full text-sm">
+          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+              <h3 class="font-bold text-slate-800 text-sm flex items-center gap-2"><i data-lucide="calendar-off" class="w-4 h-4 text-indigo-600"></i> Off-Duty / No Duty Notices (${offDutyList.length})</h3>
+            </div>
+            <div class="divide-y divide-slate-100 max-h-56 overflow-y-auto">
+              ${offDutyList.length === 0 ? '<p class="p-4 text-center text-xs text-slate-400">No off-duty notices.</p>' : offDutyList.map(n => {
+                const ack = Array.isArray(n.acknowledgedBy) ? n.acknowledgedBy : [];
+                const targetIds = n.staffId === 'ALL' ? totalStaffIds : [n.staffId];
+                const seenCount = targetIds.filter(id => ack.includes(id)).length;
+                return `
+                  <div class="px-5 py-3 flex items-center justify-between gap-3 text-xs">
+                    <div>
+                      <span class="font-bold text-slate-900">${escapeHtml(n.date)}</span> • <span class="font-semibold text-indigo-700">${escapeHtml(n.staffName || 'All Staff')}</span>
+                      <p class="text-slate-500 mt-0.5">${escapeHtml(n.reason || '-')}</p>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-800">${seenCount}/${targetIds.length} Seen</span>
+                      <button onclick="deleteOffDutyNotice('${n.id}')" class="p-1 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </section>
+
+          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+              <h3 class="font-bold text-slate-800 text-sm">Staff Bonus &amp; Vale History</h3>
+            </div>
+            <div class="overflow-x-auto max-h-60 overflow-y-auto">
+              <table class="w-full text-xs sm:text-sm">
                 <thead class="bg-slate-50 text-xs uppercase text-slate-500"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Staff</th><th class="text-left px-4 py-2.5">Type</th><th class="text-right px-4 py-2.5">Amount</th><th class="text-left px-4 py-2.5">Note</th><th class="text-right px-4 py-2.5">Action</th></tr></thead>
-                <tbody class="divide-y divide-slate-100">${db.bonusValeHistory.map(h => `<tr><td class="px-4 py-2.5">${escapeHtml(h.date)}</td><td class="px-4 py-2.5 font-bold">${escapeHtml(h.staffName)}</td><td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${h.type === 'Bonus' ? 'bg-blue-100 text-blue-700' : 'bg-red-100 text-red-700'}">${h.type}</span></td><td class="px-4 py-2.5 text-right font-bold">${formatPHP(h.amount)}</td><td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(h.note || '-')}</td><td class="px-4 py-2.5 text-right"><button onclick="deleteBonusVale('${h.id}')" class="p-1 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button></td></tr>`).join('')}</tbody>
+                <tbody class="divide-y divide-slate-100">
+                  ${(db.bonusValeHistory || []).length === 0 ? '<tr><td colspan="6" class="px-4 py-6 text-center text-slate-400 text-xs">No bonus/vale entries.</td></tr>' : (db.bonusValeHistory || []).map(h => `
+                    <tr>
+                      <td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(h.date)}</td>
+                      <td class="px-4 py-2.5 font-bold">${escapeHtml(h.staffName)}</td>
+                      <td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${h.type === 'Bonus' ? 'bg-blue-100 text-blue-700' : 'bg-red-100 text-red-700'}">${escapeHtml(h.type)}</span></td>
+                      <td class="px-4 py-2.5 text-right font-bold ${h.type === 'Bonus' ? 'text-blue-700' : 'text-red-600'}">${h.type === 'Bonus' ? '+' : '-'}${formatPHP(h.amount)}</td>
+                      <td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(h.note || '-')}</td>
+                      <td class="px-4 py-2.5 text-right"><button onclick="deleteBonusVale('${h.id}')" class="p-1 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
               </table>
             </div>
-          </div>
+          </section>
         </div>
       `;
     }
 
-    function adminSetAttendance(dateStr, staffId, status) {
-      const prev = getAttendanceEntry(dateStr, staffId);
-      setAttendanceEntry(dateStr, staffId, { status, timeIn: status === 'Absent' ? '' : (prev.timeIn || ''), timestamp: new Date().toISOString(), updatedBy: currentUser.name });
-      addLog('Attendance', 'UPDATE', `Admin marked ${staffId} as ${status} on ${dateStr}`, true);
-      showToast(`Attendance set to ${status}`, 'success');
-      renderActiveTab();
-    }
-
-    function adminUpdateTimeIn(dateStr, staffId, timeVal) {
-      const prev = getAttendanceEntry(dateStr, staffId);
-      setAttendanceEntry(dateStr, staffId, { status: prev.status || getStatusFromTimeIn(timeVal), timeIn: timeVal || '', timestamp: new Date().toISOString(), updatedBy: currentUser.name });
-      addLog('Attendance', 'TIME_IN_EDIT', `Admin updated Time In for ${staffId} on ${dateStr} to ${timeVal ? formatTime12Hr(timeVal) : 'cleared'}`, true);
-      showToast('Time In updated!', 'success');
-      renderActiveTab();
-    }
-
-    function openBonusValeModal() {
-      openModal(`
-        <div class="p-6 space-y-4">
-          <div class="flex items-center justify-between border-b border-slate-100 pb-3"><h3 class="text-lg font-extrabold">Add Bonus or Vale</h3><button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button></div>
-          <form id="bv-form" class="space-y-4">
-            <div class="grid grid-cols-2 gap-3">
-              <div><label class="text-xs font-bold text-slate-600">Date</label><input id="bv-date" type="date" required value="${todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-              <div><label class="text-xs font-bold text-slate-600">Staff</label><select id="bv-staff" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">${db.staff.map(s => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('')}</select></div>
-            </div>
-            <div class="grid grid-cols-2 gap-3">
-              <div><label class="text-xs font-bold text-slate-600">Type</label><select id="bv-type" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"><option value="Bonus">Bonus (+)</option><option value="Vale">Vale / Cash Advance (-)</option></select></div>
-              <div><label class="text-xs font-bold text-slate-600">Amount (₱)</label><input id="bv-amt" type="number" min="1" step="0.01" required class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" /></div>
-            </div>
-            <div><label class="text-xs font-bold text-slate-600">Note</label><input id="bv-note" type="text" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-            <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-amber-500 text-white text-sm font-bold">Save Entry</button></div>
-          </form>
-        </div>
-      `, 'max-w-md');
-      document.getElementById('bv-form').addEventListener('submit', (e) => {
-        e.preventDefault();
-        const stf = db.staff.find(s => s.id === document.getElementById('bv-staff').value);
-        const rec = { id: uid('BVH'), date: document.getElementById('bv-date').value, staffId: stf.id, staffName: stf.name, type: document.getElementById('bv-type').value, amount: Number(document.getElementById('bv-amt').value || 0), note: document.getElementById('bv-note').value.trim(), timestamp: new Date().toISOString() };
-        db.bonusValeHistory.unshift(rec);
-        addLog('Payroll', 'ADD_BV', `Added ${rec.type} ${formatPHP(rec.amount)} for ${rec.staffName}`);
-        saveDB(); closeModal(); showToast(`${rec.type} recorded!`, 'success'); renderActiveTab();
+    function adminMarkAttendance(dateStr, staffId, status) {
+      const existing = getAttendanceEntry(dateStr, staffId);
+      setAttendanceEntry(dateStr, staffId, {
+        status,
+        timeIn: status === 'Absent' ? '' : (existing.timeIn || currentTime24Str()),
+        timestamp: new Date().toISOString(),
+        updatedBy: currentUser?.name || 'Admin'
       });
-    }
-
-    function deleteBonusVale(id) {
-      const target = db.bonusValeHistory.find(h => h.id === id);
-      openConfirmModal(
-        'Delete Bonus / Vale Record?',
-        `Delete ${target ? `${target.type} (${formatPHP(target.amount)}) for ${target.staffName}` : 'this record'}?`,
-        () => {
-          recordDeletedId('bonusValeHistory', id);
-          db.bonusValeHistory = db.bonusValeHistory.filter(h => h.id !== id);
-          addLog('Payroll', 'DELETE_BV', `Deleted bonus/vale record ${id}`, true);
-          showToast('Record deleted.', 'info');
-          renderActiveTab();
-        }
-      );
+      const stf = db.staff.find(s => s.id === staffId);
+      addLog('Attendance', 'ADMIN_MARK', `Marked ${stf?.name || staffId} as ${status} on ${dateStr}`);
+      saveDB();
+      renderActiveTab();
     }
 
     function openStaffModal(editId = null) {
-      const existing = editId ? db.staff.find(s => s.id === editId) : null;
-      const existingUser = editId ? db.users.find(u => u.staffId === editId) : null;
+      const stf = editId ? db.staff.find(s => s.id === editId) : null;
+      const usr = stf ? db.users.find(u => u.staffId === stf.id) : null;
       openModal(`
         <div class="p-6 space-y-4">
-          <div class="flex items-center justify-between border-b border-slate-100 pb-3"><h3 class="text-lg font-extrabold">${existing ? 'Edit Staff Member' : 'Add Staff Member'}</h3><button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button></div>
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3"><h3 class="text-lg font-extrabold">${stf ? 'Edit Staff Member' : 'Add Staff Member'}</h3><button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button></div>
           <form id="stf-form" class="space-y-4">
             <div class="grid grid-cols-2 gap-3">
-              <div><label class="text-xs font-bold text-slate-600">Full Name</label><input id="stf-name" type="text" required value="${existing ? escapeHtml(existing.name) : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-              <div><label class="text-xs font-bold text-slate-600">Daily Rate (₱)</label><input id="stf-rate" type="number" min="1" required value="${existing ? existing.rate : 300}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" /></div>
+              <div><label class="text-xs font-bold text-slate-600">Full Name</label><input id="stf-name" type="text" required value="${stf ? escapeHtml(stf.name) : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+              <div><label class="text-xs font-bold text-slate-600">Daily Rate (₱)</label><input id="stf-rate" type="number" min="0" required value="${stf ? stf.rate : 300}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" /></div>
             </div>
             <div class="grid grid-cols-2 gap-3">
-              <div><label class="text-xs font-bold text-slate-600">Login Username</label><input id="stf-user" type="text" required value="${existingUser ? escapeHtml(existingUser.username) : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-              <div><label class="text-xs font-bold text-slate-600">Login Password</label><input id="stf-pass" type="text" required value="${existingUser ? escapeHtml(existingUser.password) : '1234'}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+              <div><label class="text-xs font-bold text-slate-600">Login Username</label><input id="stf-user" type="text" required value="${usr ? escapeHtml(usr.username) : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+              <div><label class="text-xs font-bold text-slate-600">Login Password</label><input id="stf-pass" type="text" required value="${usr ? escapeHtml(usr.password) : '1234'}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
             </div>
             <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save Staff</button></div>
           </form>
@@ -3680,19 +3592,73 @@
         const rate = Number(document.getElementById('stf-rate').value || 300);
         const username = document.getElementById('stf-user').value.trim().toLowerCase();
         const password = document.getElementById('stf-pass').value;
-        const dupUser = (db.users || []).find(u => u.username.toLowerCase() === username && (!existingUser || u.id !== existingUser.id));
-        if (dupUser) return showToast(`Username "${username}" is already taken.`, 'error');
-        if (existing) {
-          existing.name = name; existing.rate = rate; existing.username = username;
-          if (existingUser) { existingUser.name = name; existingUser.username = username; existingUser.password = password; }
-          addLog('Staff', 'EDIT', `Updated staff ${name}`);
+        if (stf) {
+          stf.name = name; stf.rate = rate; stf.username = username;
+          if (usr) { usr.name = name; usr.username = username; usr.password = password; }
+          addLog('Staff', 'EDIT', `Updated staff profile ${name} (₱${rate}/day)`);
         } else {
           const newId = uid('STF');
           db.staff.push({ id: newId, name, rate, active: true, username });
           db.users.push({ id: `USR-${newId}`, username, password, role: 'staff', name, staffId: newId });
-          addLog('Staff', 'ADD', `Added staff ${name}`);
+          addLog('Staff', 'ADD', `Added staff member ${name} (₱${rate}/day)`);
         }
         saveDB(); closeModal(); showToast('Staff saved!', 'success'); renderActiveTab();
+      });
+    }
+
+    function deleteStaff(id) {
+      const target = db.staff.find(s => s.id === id);
+      openConfirmModal(
+        'Delete Staff Member?',
+        `Remove ${target ? target.name : id} and their login account?`,
+        () => {
+          recordDeletedId('staff', id);
+          db.staff = db.staff.filter(s => s.id !== id);
+          db.users.filter(u => u.staffId === id).forEach(u => recordDeletedId('users', u.id));
+          db.users = db.users.filter(u => u.staffId !== id);
+          addLog('Staff', 'DELETE', `Deleted staff member ${target?.name || id}`, true);
+          showToast('Staff member deleted.', 'info');
+          renderActiveTab();
+        }
+      );
+    }
+
+    function openBonusValeModal(staffId, defaultType = 'Bonus') {
+      const stf = db.staff.find(s => s.id === staffId);
+      if (!stf) return;
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3"><h3 class="text-lg font-extrabold">Add ${defaultType} • ${escapeHtml(stf.name)}</h3><button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button></div>
+          <form id="bv-form" class="space-y-4">
+            <div class="grid grid-cols-2 gap-3">
+              <div><label class="text-xs font-bold text-slate-600">Date</label><input id="bv-date" type="date" required value="${todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+              <div><label class="text-xs font-bold text-slate-600">Type</label><select id="bv-type" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"><option value="Bonus" ${defaultType === 'Bonus' ? 'selected' : ''}>Bonus (+)</option><option value="Vale" ${defaultType === 'Vale' ? 'selected' : ''}>Vale / Deduction (-)</option></select></div>
+            </div>
+            <div><label class="text-xs font-bold text-slate-600">Amount (₱)</label><input id="bv-amount" type="number" min="1" step="0.01" required class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-base font-bold" /></div>
+            <div><label class="text-xs font-bold text-slate-600">Note</label><input id="bv-note" type="text" placeholder="Reason..." class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+            <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save Entry</button></div>
+          </form>
+        </div>
+      `, 'max-w-md');
+      document.getElementById('bv-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const type = document.getElementById('bv-type').value;
+        const amount = Number(document.getElementById('bv-amount').value || 0);
+        const date = document.getElementById('bv-date').value;
+        const note = document.getElementById('bv-note').value.trim();
+        db.bonusValeHistory.unshift({ id: uid('BVH'), date, staffId: stf.id, staffName: stf.name, type, amount, note, timestamp: new Date().toISOString() });
+        addLog('Payroll', type.toUpperCase(), `${stf.name}: ${type} ${formatPHP(amount)}${note ? ` (${note})` : ''}`);
+        saveDB(); closeModal(); showToast(`${type} recorded!`, 'success'); renderActiveTab();
+      });
+    }
+
+    function deleteBonusVale(id) {
+      openConfirmModal('Delete Record?', 'Delete this bonus/vale entry?', () => {
+        recordDeletedId('bonusValeHistory', id);
+        db.bonusValeHistory = (db.bonusValeHistory || []).filter(h => h.id !== id);
+        addLog('Payroll', 'DELETE', `Deleted bonus/vale record ${id}`, true);
+        showToast('Record deleted.', 'info');
+        renderActiveTab();
       });
     }
 
@@ -3701,162 +3667,409 @@
       if (!stf) return;
       const p = calcStaffPayroll(stf, payrollStart, payrollEnd);
       openModal(`
-        <div id="printable-payslip" class="p-6 sm:p-8 space-y-5">
-          <div class="flex items-start justify-between border-b-2 border-emerald-800 pb-4">
-            <div><h2 class="text-xl font-black text-emerald-950">J&amp;R Vegetables &amp; Spices Store</h2><p class="text-xs text-slate-500">Official Staff Payslip • ${payrollStart} to ${payrollEnd}</p></div>
-            <button onclick="closeModal()" class="no-print p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+        <div class="p-6 space-y-4">
+          <div id="printable-payslip" class="space-y-4">
+            <div class="text-center border-b border-slate-200 pb-3">
+              <h2 class="text-xl font-black text-emerald-900">J&amp;R Vegetables and Spices Store</h2>
+              <p class="text-xs text-slate-500">Official Staff Payslip • ${escapeHtml(payrollStart)} to ${escapeHtml(payrollEnd)}</p>
+            </div>
+            <div class="flex justify-between text-sm">
+              <div><p class="text-slate-500 text-xs">Employee Name</p><p class="font-extrabold text-slate-900 text-base">${escapeHtml(stf.name)}</p></div>
+              <div class="text-right"><p class="text-slate-500 text-xs">Daily Rate</p><p class="font-bold text-slate-900">${formatPHP(p.rate)} / day</p></div>
+            </div>
+            <div class="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-2 text-sm">
+              <div class="flex justify-between"><span>Days Present (${p.presentDays} × ${formatPHP(p.rate)})</span><span class="font-bold">${formatPHP(p.presentDays * p.rate)}</span></div>
+              <div class="flex justify-between"><span>Half Days (${p.halfDays} × ${formatPHP(p.rate * 0.5)})</span><span class="font-bold">${formatPHP(p.halfDays * p.rate * 0.5)}</span></div>
+              <div class="flex justify-between"><span>Absences (${p.absentDays} day/s)</span><span class="text-slate-500">₱0.00</span></div>
+              <div class="flex justify-between border-t border-slate-200 pt-2"><span>Gross Pay</span><span class="font-bold">${formatPHP(p.grossPay)}</span></div>
+              <div class="flex justify-between text-blue-700"><span>Total Bonus</span><span class="font-bold">+${formatPHP(p.totalBonus)}</span></div>
+              <div class="flex justify-between text-red-600"><span>Total Vale / Deductions</span><span class="font-bold">-${formatPHP(p.totalVale)}</span></div>
+              <div class="flex justify-between border-t-2 border-slate-800 pt-2 text-lg font-black text-emerald-900"><span>NET PAY</span><span>${formatPHP(p.netPay)}</span></div>
+            </div>
           </div>
-          <div class="grid grid-cols-2 gap-4 text-sm">
-            <div><p class="text-xs text-slate-400 uppercase font-bold">Employee</p><p class="font-extrabold text-base">${escapeHtml(stf.name)}</p></div>
-            <div class="text-right"><p class="text-xs text-slate-400 uppercase font-bold">Daily Rate</p><p class="font-bold">${formatPHP(p.rate)} / day</p></div>
-          </div>
-          <div class="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-2 text-sm">
-            <div class="flex justify-between"><span>Present (${p.presentDays} days)</span><span class="font-semibold">${formatPHP(p.presentDays * p.rate)}</span></div>
-            <div class="flex justify-between"><span>Half Day (${p.halfDays} days)</span><span class="font-semibold">${formatPHP(p.halfDays * p.rate * 0.5)}</span></div>
-            <div class="flex justify-between text-emerald-700 font-bold border-t border-slate-200 pt-2"><span>Gross Pay</span><span>${formatPHP(p.grossPay)}</span></div>
-            <div class="flex justify-between text-blue-700"><span>Total Bonus (+)</span><span>+${formatPHP(p.totalBonus)}</span></div>
-            <div class="flex justify-between text-red-600"><span>Total Vale (-)</span><span>-${formatPHP(p.totalVale)}</span></div>
-            <div class="flex justify-between text-lg font-black text-emerald-950 border-t-2 border-slate-300 pt-2"><span>NET PAY</span><span>${formatPHP(p.netPay)}</span></div>
-          </div>
-          <div class="no-print flex justify-end gap-2 pt-2">
+          <div class="flex justify-end gap-2 no-print">
             <button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Close</button>
-            <button onclick="window.print()" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold flex items-center gap-2"><i data-lucide="printer" class="w-4 h-4"></i> Print Payslip</button>
+            <button onclick="window.print()" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold inline-flex items-center gap-1.5"><i data-lucide="printer" class="w-4 h-4"></i> Print Payslip</button>
           </div>
         </div>
       `, 'max-w-lg');
     }
 
-    function updateLogFilterRows() {
-      const tbody = document.getElementById('logs-tbody');
-      if (!tbody) return;
-      const filtered = (db.logs || []).filter(l => {
-        const matchMod = logModuleFilter === 'ALL' || l.module === logModuleFilter;
-        const q = logSearch.trim().toLowerCase();
-        const matchQ = !q || l.details.toLowerCase().includes(q) || l.user.toLowerCase().includes(q) || l.action.toLowerCase().includes(q);
-        return matchMod && matchQ;
-      });
-      tbody.innerHTML = filtered.length === 0 ? '<tr><td colspan="4" class="px-4 py-8 text-center text-slate-400">No logs match filter.</td></tr>' : filtered.map(l => `<tr><td class="px-4 py-2.5 text-xs text-slate-500 whitespace-nowrap">${new Date(l.timestamp).toLocaleString()}</td><td class="px-4 py-2.5 font-medium whitespace-nowrap">${escapeHtml(l.user)}</td><td class="px-4 py-2.5 whitespace-nowrap"><span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-bold">${escapeHtml(l.module)}</span></td><td class="px-4 py-2.5 text-slate-700">${escapeHtml(l.details)}</td></tr>`).join('');
-    }
-
-    function scheduleLogSearch(val) { logSearch = val; if (logSearchRaf) cancelAnimationFrame(logSearchRaf); logSearchRaf = requestAnimationFrame(updateLogFilterRows); }
-
     function renderLogsTab(container) {
-      const modules = ['ALL', ...Array.from(new Set(db.logs.map(l => l.module)))];
+      const modules = ['ALL', ...Array.from(new Set((db.logs || []).map(l => l.module).filter(Boolean)))];
+      const q = logSearch.trim().toLowerCase();
+      const filtered = (db.logs || []).filter(l => {
+        const mm = logModuleFilter === 'ALL' || l.module === logModuleFilter;
+        const mq = !q || `${l.user} ${l.module} ${l.action} ${l.details}`.toLowerCase().includes(q);
+        return mm && mq;
+      });
       container.innerHTML = `
-        <div class="space-y-5">
-          <div><h2 class="text-2xl font-extrabold text-slate-900">Activity Audit Logs</h2><p class="text-sm text-slate-500">Timestamped history of edits, stock, daybook, approvals, announcements, and attendance.</p></div>
-          <div class="flex flex-wrap gap-3 bg-white p-4 rounded-2xl border border-slate-200">
-            <input type="text" value="${escapeHtml(logSearch)}" oninput="scheduleLogSearch(this.value)" placeholder="Search logs..." class="flex-1 min-w-[200px] px-3.5 py-2 rounded-xl border border-slate-200 text-sm" />
-            <select onchange="logModuleFilter=this.value; updateLogFilterRows();" class="px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-sm font-medium">${modules.map(m => `<option value="${m}" ${logModuleFilter === m ? 'selected' : ''}>${m}</option>`).join('')}</select>
+        <div class="space-y-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div><h2 class="text-2xl font-extrabold text-slate-900">Audit Logs</h2><p class="text-sm text-slate-500">Complete movement trail of admin and staff actions.</p></div>
+            <span class="text-xs font-bold text-slate-500">${filtered.length} record(s)</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 bg-white p-4 rounded-2xl border border-slate-200">
+            <input type="text" value="${escapeHtml(logSearch)}" oninput="handleLogSearch(this.value)" placeholder="Search logs..." class="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+            <select onchange="logModuleFilter=this.value; renderActiveTab();" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
+              ${modules.map(m => `<option value="${escapeHtml(m)}" ${logModuleFilter === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+            </select>
           </div>
           <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="overflow-x-auto max-h-[60vh] overflow-y-auto">
-              <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-3">Timestamp</th><th class="text-left px-4 py-3">User</th><th class="text-left px-4 py-3">Module</th><th class="text-left px-4 py-3">Details</th></tr></thead>
-                <tbody id="logs-tbody" class="divide-y divide-slate-100"></tbody>
+            <div class="overflow-x-auto max-h-[65vh] overflow-y-auto">
+              <table class="w-full text-xs sm:text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0 border-b border-slate-100"><tr><th class="text-left px-4 py-3">Timestamp</th><th class="text-left px-4 py-3">User</th><th class="text-left px-4 py-3">Module</th><th class="text-left px-4 py-3">Action</th><th class="text-left px-4 py-3">Details</th></tr></thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${filtered.length === 0 ? '<tr><td colspan="5" class="px-4 py-8 text-center text-slate-400">No logs found.</td></tr>' : filtered.map(l => `
+                    <tr>
+                      <td class="px-4 py-2.5 whitespace-nowrap text-xs text-slate-500">${new Date(l.timestamp).toLocaleString()}</td>
+                      <td class="px-4 py-2.5 font-bold whitespace-nowrap">${escapeHtml(l.user)}</td>
+                      <td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">${escapeHtml(l.module)}</span></td>
+                      <td class="px-4 py-2.5 font-mono text-[11px] font-bold text-emerald-700">${escapeHtml(l.action)}</td>
+                      <td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(l.details)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
               </table>
             </div>
           </div>
         </div>
       `;
-      updateLogFilterRows();
+    }
+
+    function handleLogSearch(val) {
+      logSearch = val;
+      if (logSearchRaf) cancelAnimationFrame(logSearchRaf);
+      logSearchRaf = requestAnimationFrame(() => renderActiveTab());
     }
 
     function renderBackupTab(container) {
-      const savedUrl = db.settings?.cloudSyncUrl || '';
-      const lastSync = db.settings?.lastSync ? new Date(db.settings.lastSync).toLocaleString() : 'Never';
-      const autoSyncOn = db.settings?.autoSync !== false;
-
+      const url = db.settings?.cloudSyncUrl || '';
+      const lastSyncText = db.settings?.lastSync ? new Date(db.settings.lastSync).toLocaleString() : 'Never';
       container.innerHTML = `
-        <div class="space-y-6 max-w-4xl">
-          <div><h2 class="text-2xl font-extrabold text-slate-900">Backup &amp; Google Sheets Cloud Sync</h2><p class="text-sm text-slate-500">Tombstone-safe multi-device sync with conflict alert banner &amp; JSON backup.</p></div>
+        <div class="space-y-6">
+          <div><h2 class="text-2xl font-extrabold text-slate-900">Backup &amp; Google Sheets Cloud Sync</h2><p class="text-sm text-slate-500">Sync across devices using your Google Apps Script Web App URL or export/import JSON backup files.</p></div>
           <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex items-center gap-3"><div class="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center"><i data-lucide="cloud" class="w-5 h-5"></i></div><div><h3 class="font-bold text-slate-800">Google Apps Script Web App URL</h3><p class="text-xs text-slate-500">Last synced: <strong class="cloud-last-sync-text">${escapeHtml(lastSync)}</strong></p></div></div>
-              <span class="cloud-sync-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600"><span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span> Idle</span>
+              <h3 class="font-bold text-slate-900 flex items-center gap-2"><i data-lucide="cloud" class="w-5 h-5 text-emerald-600"></i> Google Apps Script Sync</h3>
+              <span class="cloud-sync-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600">Idle</span>
             </div>
-            <input id="cloud-url-input" type="url" value="${escapeHtml(savedUrl)}" placeholder="https://script.google.com/macros/s/AKfycb.../exec" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-            <div class="flex flex-wrap items-center justify-between gap-3 bg-emerald-50/70 border border-emerald-200 rounded-xl px-4 py-2.5">
-              <label class="inline-flex items-center gap-2.5 text-sm font-semibold text-emerald-950 cursor-pointer"><input type="checkbox" ${autoSyncOn ? 'checked' : ''} onchange="toggleAutoSync(this.checked)" class="w-4 h-4 accent-emerald-700 rounded" />Auto-Sync Every Movement &amp; Refresh Across Devices</label>
-              <button onclick="saveCloudUrl()" class="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold">Save URL</button>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Web App URL</label>
+              <input id="sync-url-input" type="url" value="${escapeHtml(url)}" placeholder="https://script.google.com/macros/s/.../exec" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
             </div>
-            <div class="flex flex-wrap gap-2.5">
-              <button onclick="pushCloudSync()" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold flex items-center gap-1.5"><i data-lucide="upload-cloud" class="w-4 h-4"></i> Push Now</button>
-              <button onclick="pullCloudSync()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold flex items-center gap-1.5"><i data-lucide="download-cloud" class="w-4 h-4"></i> Pull Now</button>
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                <input type="checkbox" ${db.settings?.autoSync !== false ? 'checked' : ''} onchange="db.settings.autoSync=this.checked; saveDB(true); showToast('Auto-sync preference saved','info');" class="rounded" />
+                Auto-sync changes in background
+              </label>
+              <span class="text-xs text-slate-500">Last sync: <strong class="cloud-last-sync-text">${escapeHtml(lastSyncText)}</strong></span>
+            </div>
+            <div class="flex flex-wrap gap-2 pt-2">
+              <button onclick="saveCloudUrl()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Save URL</button>
+              <button onclick="manualCloudPush()" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5"><i data-lucide="cloud-upload" class="w-4 h-4"></i> Push to Cloud</button>
+              <button onclick="manualCloudPull()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5"><i data-lucide="cloud-download" class="w-4 h-4"></i> Pull from Cloud</button>
             </div>
           </div>
+
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-3"><h3 class="font-bold text-slate-800">Local JSON Backup</h3><div class="flex flex-wrap gap-2"><button onclick="exportJSON()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5"><i data-lucide="download" class="w-3.5 h-3.5"></i> Export JSON</button><label class="px-4 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"><i data-lucide="upload" class="w-3.5 h-3.5"></i> Import JSON<input type="file" accept=".json" class="hidden" onchange="importJSON(event)" /></label></div></div>
-            <div class="bg-white rounded-2xl border border-red-200 shadow-sm p-6 space-y-3"><h3 class="font-bold text-red-700">Reset to Sample Data</h3><button onclick="resetAllData()" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold">Reset Store Data</button></div>
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-3">
+              <h3 class="font-bold text-slate-900">Export JSON Backup</h3>
+              <p class="text-xs text-slate-500">Download a complete offline snapshot of your store database.</p>
+              <button onclick="exportJsonBackup()" class="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"><i data-lucide="download" class="w-4 h-4"></i> Download Backup (.json)</button>
+            </div>
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-3">
+              <h3 class="font-bold text-slate-900">Restore JSON Backup</h3>
+              <p class="text-xs text-slate-500">Load a previously saved <code>.json</code> backup file.</p>
+              <input type="file" accept=".json" onchange="importJsonBackup(event)" class="text-xs" />
+            </div>
           </div>
         </div>
       `;
     }
 
-    function toggleAutoSync(enabled) { db.settings.autoSync = Boolean(enabled); saveDB(true); showToast(`Auto-Sync ${enabled ? 'enabled' : 'disabled'}.`, 'info'); }
-    function saveCloudUrl() { db.settings.cloudSyncUrl = document.getElementById('cloud-url-input').value.trim(); saveDB(true); showToast('Cloud Sync URL saved!', 'success'); if (db.settings.cloudSyncUrl && db.settings.autoSync) pushToCloudNow('url_saved'); }
-
-    async function pushCloudSync() {
-      const url = document.getElementById('cloud-url-input').value.trim();
-      if (!url) return showToast('Please enter your Google Apps Script URL first.', 'error');
-      db.settings.cloudSyncUrl = url; saveDB(true);
-      const ok = await pushToCloudNow('manual');
-      if (ok) { addLog('Backup', 'CLOUD_PUSH', 'Pushed store data to Google Sheets.', true); showToast('Synced to Google Sheets!', 'success'); }
-      else showToast('Push failed (saved offline, will retry).', 'warning');
+    function saveCloudUrl() {
+      const url = document.getElementById('sync-url-input')?.value.trim() || '';
+      db.settings.cloudSyncUrl = url;
+      saveDB(true);
+      showToast(url ? 'Cloud Sync URL saved!' : 'Cloud Sync URL cleared.', 'success');
+      updateSyncStatusUI(url ? 'idle' : 'offline');
     }
 
-    async function pullCloudSync() {
-      const url = document.getElementById('cloud-url-input').value.trim();
-      if (!url) return showToast('Please enter your Google Apps Script URL first.', 'error');
-      showToast('Pulling from Google Sheets...', 'info');
+    async function manualCloudPush() {
+      const ok = await pushToCloudNow('manual');
+      showToast(ok ? 'Successfully pushed to Google Sheets!' : 'Push failed — check URL or internet.', ok ? 'success' : 'error');
+    }
+
+    async function manualCloudPull() {
+      const url = (db.settings?.cloudSyncUrl || '').trim();
+      if (!url) return showToast('Please save a Cloud Sync URL first.', 'warning');
+      updateSyncStatusUI('syncing');
       try {
         const res = await fetch(`${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`, { cache: 'no-store' });
         const raw = await res.json();
         const remote = raw?.data && Array.isArray(raw.data.staff) ? raw.data : raw;
-        if (!remote || !Array.isArray(remote.staff) || !Array.isArray(remote.users)) throw new Error('Invalid cloud schema');
-        const syncIso = raw?.updatedAt || new Date().toISOString();
-        db = mergeClientWithRemote(db, remote, url, db.settings.autoSync, syncIso, raw?.deletedIds);
-        saveDB(true); updateSyncStatusUI('synced'); showToast('Pulled & merged safely!', 'success'); renderActiveTab();
+        if (!remote || !Array.isArray(remote.staff)) throw new Error('Invalid cloud payload.');
+        db = mergeClientWithRemote(db, remote, db.settings.cloudSyncUrl, db.settings.autoSync, raw?.updatedAt || new Date().toISOString(), raw?.deletedIds);
+        saveDB(true);
+        updateSyncStatusUI('synced');
+        showToast('Merged latest data from cloud!', 'success');
+        renderActiveTab();
       } catch (err) {
-        updateSyncStatusUI('offline'); showToast(`Pull failed: ${err.message}`, 'error');
+        updateSyncStatusUI('offline');
+        showToast('Cloud pull failed: ' + err.message, 'error');
       }
     }
 
-    function exportJSON() {
+    function exportJsonBackup() {
       const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a'); a.href = url; a.download = `JR_Veg_Spices_Backup_${todayStr()}.json`; a.click(); URL.revokeObjectURL(url);
-      addLog('Backup', 'EXPORT', 'Exported local JSON backup.'); showToast('Backup exported!', 'success');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `jr_veg_spices_backup_${todayStr()}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      showToast('Backup downloaded!', 'success');
     }
 
-    function importJSON(e) {
-      const file = e.target.files[0]; if (!file) return;
+    function importJsonBackup(event) {
+      const file = event.target.files?.[0];
+      if (!file) return;
       const reader = new FileReader();
-      reader.onload = () => {
+      reader.onload = (e) => {
         try {
-          const parsed = JSON.parse(reader.result);
-          if (!parsed || !Array.isArray(parsed.staff) || !Array.isArray(parsed.users)) throw new Error('Missing staff/users');
+          const parsed = JSON.parse(e.target.result);
           db = normalizeSchema(parsed);
-          saveDB(); showToast('Backup imported successfully!', 'success'); renderActiveTab();
-        } catch (err) { showToast(`Import error: ${err.message}`, 'error'); }
+          saveDB(true);
+          showToast('Backup restored successfully!', 'success');
+          renderActiveTab();
+        } catch (err) {
+          showToast('Invalid JSON backup file.', 'error');
+        }
       };
       reader.readAsText(file);
     }
 
-    function resetAllData() {
-      openConfirmModal(
-        'Reset Store Data?',
-        'Reset all store data back to default sample records? Your Cloud Sync URL will be kept.',
-        () => {
-          const prevUrl = db.settings?.cloudSyncUrl || '';
-          db = getInitialData();
-          db.settings.cloudSyncUrl = prevUrl;
-          saveDB();
-          showToast('Data reset to defaults.', 'info');
-          renderActiveTab();
-        },
-        'Reset Data'
-      );
+    // ================= DIRECT VYAPAR .VYB / .VYP SYNC =================
+    let vyaparSyncResult = null;
+
+    function openVyaparDbModal(mode = 'sales') {
+      vyaparSyncResult = null;
+      const isSales = mode === 'sales';
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 class="text-lg font-extrabold">${isSales ? 'Direct Vyapar Sales &amp; Cash Sync' : 'Direct Vyapar Stock Out Sync'}</h3>
+              <p class="text-xs text-slate-500">Upload ang imo <strong>.vyb</strong> o <strong>.vyp</strong> backup file (100% local sa browser).</p>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="text-xs font-bold text-slate-600">Target Date (Petsa nga i-sync)</label>
+              <input id="vypdb-date" type="date" value="${todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold" />
+            </div>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Vyapar Backup (.vyb / .vyp)</label>
+              <input id="vypdb-file" type="file" accept=".vyb,.vyp,.db,.sqlite" onchange="readVyaparBackup(event, '${mode}')" class="w-full mt-1 px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs bg-slate-50" />
+            </div>
+          </div>
+
+          <div id="vypdb-preview" class="bg-slate-50 border border-slate-200 rounded-xl p-4 text-center text-xs text-slate-400">
+            Pili sang imo .vyb backup file para i-read ang data para sa napili nga petsa.
+          </div>
+
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
+            <button type="button" id="vypdb-apply-btn" disabled onclick="applyVyaparDbSync('${mode}')" class="px-5 py-2 rounded-xl bg-blue-600 disabled:bg-slate-300 text-white text-sm font-bold">
+              ${isSales ? 'Sync to Daybook' : 'Import as Stock Out'}
+            </button>
+          </div>
+        </div>
+      `, 'max-w-xl');
+    }
+
+    async function readVyaparBackup(event, mode) {
+      const file = event.target.files?.[0];
+      const targetDate = document.getElementById('vypdb-date')?.value || todayStr();
+      const preview = document.getElementById('vypdb-preview');
+      const btn = document.getElementById('vypdb-apply-btn');
+      if (!file || !preview) return;
+
+      btn.disabled = true;
+      preview.innerHTML = '<span class="text-amber-700 font-bold">Ga-scan sang Vyapar database... palihog hulat.</span>';
+
+      try {
+        const buffer = await file.arrayBuffer();
+        let bytes = new Uint8Array(buffer);
+
+        if (bytes[0] === 0x50 && bytes[1] === 0x4B) {
+          const zip = await JSZip.loadAsync(bytes);
+          let found = null;
+          for (const name of Object.keys(zip.files)) {
+            if (!zip.files[name].dir) {
+              const inner = await zip.files[name].async('uint8array');
+              const hdr = Array.from(inner.slice(0, 15)).map(b => String.fromCharCode(b)).join('');
+              if (hdr.startsWith('SQLite format 3')) { found = inner; break; }
+            }
+          }
+          if (!found) throw new Error('Wala nakita ang SQLite DB sa sulod sang .vyb file.');
+          bytes = found;
+        }
+
+        const SQL = await initSqlJs({
+          locateFile: f => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${f}`
+        });
+        const vdb = new SQL.Database(bytes);
+
+        if (mode === 'sales') {
+          const q = vdb.exec(`
+            SELECT
+              t.txn_type,
+              COUNT(*) AS cnt,
+              COALESCE(SUM(t.txn_cash_amount), 0) AS cash_sum,
+              COALESCE(SUM(t.txn_balance_amount), 0) AS bal_sum
+            FROM kb_transactions t
+            WHERE substr(t.txn_date, 1, 10) = '${targetDate}'
+            GROUP BY t.txn_type
+          `);
+
+          let totalSales = 0, cashSales = 0, creditSales = 0, payIn = 0, saleCount = 0;
+          if (q.length) {
+            q[0].values.forEach(([tType, cnt, cashSum, balSum]) => {
+              const t = Number(tType);
+              if (t === 1) {
+                saleCount += Number(cnt);
+                cashSales += Number(cashSum);
+                creditSales += Number(balSum);
+                totalSales += Number(cashSum) + Number(balSum);
+              } else if (t === 3) {
+                payIn += Number(cashSum);
+              }
+            });
+          }
+
+          vyaparSyncResult = { date: targetDate, totalSales, cashSales, creditSales, payIn, saleCount };
+          const expectedCash = cashSales + payIn;
+          preview.innerHTML = `
+            <div class="text-left space-y-2">
+              <p class="font-bold text-slate-800 text-sm">Vyapar Summary for <strong>${escapeHtml(targetDate)}</strong></p>
+              <div class="grid grid-cols-2 gap-2 text-xs">
+                <div class="bg-white p-2.5 rounded-lg border border-slate-200"><span class="text-slate-500">Sale Txns:</span> <strong class="float-right">${saleCount}</strong></div>
+                <div class="bg-white p-2.5 rounded-lg border border-slate-200"><span class="text-slate-500">Total Sales:</span> <strong class="float-right text-emerald-700">${formatPHP(totalSales)}</strong></div>
+                <div class="bg-white p-2.5 rounded-lg border border-slate-200"><span class="text-slate-500">Cash Sales:</span> <strong class="float-right">${formatPHP(cashSales)}</strong></div>
+                <div class="bg-white p-2.5 rounded-lg border border-slate-200"><span class="text-slate-500">Payment-In:</span> <strong class="float-right">${formatPHP(payIn)}</strong></div>
+              </div>
+              <div class="bg-emerald-900 text-white p-3 rounded-xl flex justify-between items-center text-sm font-black">
+                <span>Expected Cash Collection</span>
+                <span class="text-emerald-300">${formatPHP(expectedCash)}</span>
+              </div>
+            </div>
+          `;
+          btn.disabled = (saleCount === 0 && payIn === 0);
+        } else {
+          const q = vdb.exec(`
+            SELECT
+              i.item_name,
+              COALESCE(SUM(li.quantity), 0) AS total_qty,
+              COALESCE(SUM(li.total_amount), 0) AS total_amt
+            FROM kb_lineitems li
+            JOIN kb_transactions t ON t.txn_id = li.lineitem_txn_id
+            JOIN kb_items i ON i.item_id = li.item_id
+            WHERE substr(t.txn_date, 1, 10) = '${targetDate}'
+              AND t.txn_type = 1
+            GROUP BY i.item_name
+            ORDER BY total_qty DESC
+          `);
+
+          const items = q.length
+            ? q[0].values.map(([name, qty, amt]) => ({ item: String(name), qty: Number(qty), amt: Number(amt) }))
+            : [];
+
+          vyaparSyncResult = { date: targetDate, items };
+          if (!items.length) {
+            preview.innerHTML = `<span class="text-rose-600 font-bold">Walay na-record nga Sale items sa ${escapeHtml(targetDate)}.</span>`;
+            btn.disabled = true;
+          } else {
+            preview.innerHTML = `
+              <div class="text-left space-y-2 max-h-52 overflow-y-auto">
+                <p class="font-bold text-slate-800 text-xs">${items.length} item(s) sold on ${escapeHtml(targetDate)}:</p>
+                <table class="w-full text-xs bg-white rounded-lg border border-slate-200">
+                  <thead class="bg-slate-100 text-slate-600"><tr><th class="text-left px-2 py-1">Item</th><th class="text-right px-2 py-1">Qty</th><th class="text-right px-2 py-1">Amount</th></tr></thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${items.map(it => `<tr><td class="px-2 py-1 font-semibold">${escapeHtml(it.item)}</td><td class="px-2 py-1 text-right font-bold text-emerald-700">${it.qty}</td><td class="px-2 py-1 text-right">${formatPHP(it.amt)}</td></tr>`).join('')}
+                  </tbody>
+                </table>
+              </div>
+            `;
+            btn.disabled = false;
+          }
+        }
+        vdb.close();
+      } catch (err) {
+        preview.innerHTML = `<span class="text-rose-600 font-bold">Error: ${escapeHtml(err.message)}</span>`;
+        btn.disabled = true;
+      }
+    }
+
+    function applyVyaparDbSync(mode) {
+      if (!vyaparSyncResult) return;
+      const dt = vyaparSyncResult.date;
+
+      if (mode === 'sales') {
+        const expectedCash = vyaparSyncResult.cashSales + vyaparSyncResult.payIn;
+        const existingPending = (db.daybookEntries || []).find(d => d.date === dt && d.status === 'Pending');
+        if (existingPending) {
+          existingPending.expectedCollection = expectedCash;
+          existingPending.notes = `${existingPending.notes ? existingPending.notes + ' | ' : ''}Vyapar Cash: ${formatPHP(expectedCash)} (${vyaparSyncResult.saleCount} sales, Credit: ${formatPHP(vyaparSyncResult.creditSales)})`;
+          showToast(`Updated Expected Collection for ${dt}: ${formatPHP(expectedCash)}`, 'success');
+        } else {
+          db.daybookEntries.unshift({
+            id: uid('DBK-VYP'),
+            date: dt,
+            staffId: db.staff[0]?.id || 'STF-1',
+            staffName: 'Vyapar Sync',
+            shift: 'Closing',
+            expectedCollection: expectedCash,
+            cashCounted: 0,
+            digitalTotal: 0,
+            expenses: 0,
+            totalCollected: 0,
+            variance: -expectedCash,
+            notes: `Vyapar Sales (${vyaparSyncResult.saleCount} txns) | Cash: ${formatPHP(vyaparSyncResult.cashSales)} | Pay-In: ${formatPHP(vyaparSyncResult.payIn)}`,
+            denominations: {},
+            status: 'Pending',
+            adminNote: 'Compare with staff cash remittance',
+            processedBy: '',
+            processedAt: '',
+            seenByStaff: true,
+            timestamp: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          });
+          showToast(`Synced Vyapar Expected Cash (${formatPHP(expectedCash)}) to Daybook!`, 'success');
+        }
+        addLog('Cash Audit', 'VYAPAR_DB_SYNC', `Synced Vyapar .vyb for ${dt}: Expected Cash ${formatPHP(expectedCash)} (${vyaparSyncResult.saleCount} sales)`);
+      } else {
+        vyaparSyncResult.items.forEach(it => {
+          db.stockMovements.unshift({
+            id: uid('STK-VYP'),
+            date: dt,
+            type: 'OUT',
+            shipmentId: '',
+            item: it.item,
+            bags: it.qty,
+            kg: it.qty,
+            notes: `Vyapar .vyb Stock Out (${formatPHP(it.amt)})`
+          });
+        });
+        addLog('Stock', 'VYAPAR_DB_SYNC', `Imported ${vyaparSyncResult.items.length} Stock Out items from Vyapar .vyb (${dt})`);
+        showToast(`Imported ${vyaparSyncResult.items.length} Stock Out items!`, 'success');
+      }
+
+      saveDB();
+      closeModal();
+      renderActiveTab();
     }
 
     loadDB();
@@ -3865,4 +4078,3 @@
   </script>
 </body>
 </html>
-```
