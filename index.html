@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -333,14 +334,100 @@
       return `${hr}:${min} ${period}`;
     }
 
+    function calcDistanceMeters(lat1, lon1, lat2, lon2) {
+      const toRad = (deg) => deg * (Math.PI / 180);
+      const R = 6371000; // Earth radius in meters
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+        Math.sin(dLon / 2) * Math.sin(dLon / 2);
+      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      return R * c;
+    }
+
+    function formatDistance(meters) {
+      const m = Number(meters);
+      if (Number.isNaN(m) || m < 0) return '';
+      if (m < 1000) return `${Math.round(m)} m`;
+      return `${(m / 1000).toFixed(2)} km`;
+    }
+
+    function getGoogleMapsPinUrl(lat, lng) {
+      if (lat === null || lat === undefined || lng === null || lng === undefined || lat === '' || lng === '') return '';
+      return `https://www.google.com/maps?q=${encodeURIComponent(lat)},${encodeURIComponent(lng)}`;
+    }
+
+    function isGpsConfigured() {
+      const s = db?.settings || {};
+      return Boolean(
+        s.gpsEnabled &&
+        s.storeLat !== null && s.storeLat !== undefined && s.storeLat !== '' &&
+        s.storeLng !== null && s.storeLng !== undefined && s.storeLng !== '' &&
+        !Number.isNaN(Number(s.storeLat)) && !Number.isNaN(Number(s.storeLng))
+      );
+    }
+
+    function getCurrentPositionAsync(timeoutMs = 12000) {
+      return new Promise((resolve, reject) => {
+        if (!navigator.geolocation) {
+          reject(new Error('GPS / Geolocation is not supported by this browser or device.'));
+          return;
+        }
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve(pos),
+          (err) => {
+            let msg = 'Unable to get your GPS location.';
+            if (err && err.code === 1) msg = 'Location permission denied. Please allow Location access in your browser settings.';
+            else if (err && err.code === 2) msg = 'Location unavailable. Please turn on your phone GPS / Location services.';
+            else if (err && err.code === 3) msg = 'GPS timed out. Please move near an open area and try again.';
+            reject(new Error(msg));
+          },
+          { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 0 }
+        );
+      });
+    }
+
+    function renderGpsBadgeHtml(att) {
+      if (!att || (!att.gpsStatus && att.gpsLat === null)) {
+        return '<span class="text-[10px] text-slate-400">—</span>';
+      }
+      const distTxt = (att.gpsDistanceM !== null && att.gpsDistanceM !== undefined && !Number.isNaN(Number(att.gpsDistanceM)))
+        ? formatDistance(att.gpsDistanceM)
+        : '';
+      const mapUrl = getGoogleMapsPinUrl(att.gpsLat, att.gpsLng);
+      const wrapOpen = mapUrl ? `<a href="${mapUrl}" target="_blank" rel="noopener noreferrer" title="View Time-In pin on Google Maps"` : '<span';
+      const wrapClose = mapUrl ? '</a>' : '</span>';
+
+      if (att.gpsStatus === 'IN_RANGE') {
+        return `${wrapOpen} class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 hover:bg-emerald-200 transition">📍 ${escapeHtml(distTxt || 'OK')}${wrapClose}`;
+      }
+      if (att.gpsStatus === 'OUT_OF_RANGE') {
+        return `${wrapOpen} class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 hover:bg-rose-200 transition">📍 ${escapeHtml(distTxt || 'Far')}${wrapClose}`;
+      }
+      if (att.gpsStatus === 'CAPTURED') {
+        return `${wrapOpen} class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800 hover:bg-sky-200 transition">📍 ${escapeHtml(distTxt || 'Pin')}${wrapClose}`;
+      }
+      if (att.gpsStatus === 'NO_GPS') {
+        return '<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">No GPS</span>';
+      }
+      return '<span class="text-[10px] text-slate-400">—</span>';
+    }
+
     function normalizeAttendanceEntry(raw) {
-      if (!raw) return { status: null, timeIn: '', timestamp: '', updatedBy: '' };
-      if (typeof raw === 'string') return { status: raw, timeIn: '', timestamp: '', updatedBy: '' };
+      if (!raw) return { status: null, timeIn: '', timestamp: '', updatedBy: '', gpsLat: null, gpsLng: null, gpsAccuracy: null, gpsDistanceM: null, gpsStatus: '' };
+      if (typeof raw === 'string') return { status: raw, timeIn: '', timestamp: '', updatedBy: '', gpsLat: null, gpsLng: null, gpsAccuracy: null, gpsDistanceM: null, gpsStatus: '' };
       return {
         status: raw.status || null,
         timeIn: raw.timeIn || '',
         timestamp: raw.timestamp || '',
-        updatedBy: raw.updatedBy || ''
+        updatedBy: raw.updatedBy || '',
+        gpsLat: raw.gpsLat !== undefined && raw.gpsLat !== '' ? raw.gpsLat : null,
+        gpsLng: raw.gpsLng !== undefined && raw.gpsLng !== '' ? raw.gpsLng : null,
+        gpsAccuracy: raw.gpsAccuracy !== undefined && raw.gpsAccuracy !== '' ? raw.gpsAccuracy : null,
+        gpsDistanceM: raw.gpsDistanceM !== undefined && raw.gpsDistanceM !== '' ? raw.gpsDistanceM : null,
+        gpsStatus: raw.gpsStatus || ''
       };
     }
 
@@ -355,7 +442,12 @@
         status,
         timeIn: status === 'Absent' ? '' : (entryObj.timeIn || ''),
         timestamp: entryObj.timestamp || new Date().toISOString(),
-        updatedBy: entryObj.updatedBy || (currentUser ? currentUser.name : 'System')
+        updatedBy: entryObj.updatedBy || (currentUser ? currentUser.name : 'System'),
+        gpsLat: status === 'Absent' ? null : (entryObj.gpsLat ?? null),
+        gpsLng: status === 'Absent' ? null : (entryObj.gpsLng ?? null),
+        gpsAccuracy: status === 'Absent' ? null : (entryObj.gpsAccuracy ?? null),
+        gpsDistanceM: status === 'Absent' ? null : (entryObj.gpsDistanceM ?? null),
+        gpsStatus: status === 'Absent' ? '' : (entryObj.gpsStatus || '')
       };
     }
 
@@ -564,7 +656,12 @@
           autoSync: true,
           presentCutoffTime: '08:30',
           systemCashOnHand: 0,
-          vyaparCashInHandUpdatedAt: null
+          vyaparCashInHandUpdatedAt: null,
+          gpsEnabled: false,
+          storeLat: null,
+          storeLng: null,
+          gpsRadiusMeters: 100,
+          gpsMode: 'strict'
         }
       };
     }
@@ -658,7 +755,12 @@
           autoSync: safeData.settings?.autoSync !== undefined ? Boolean(safeData.settings.autoSync) : true,
           presentCutoffTime: safeData.settings?.presentCutoffTime || '08:30',
           systemCashOnHand: Number(safeData.settings?.systemCashOnHand || 0),
-          vyaparCashInHandUpdatedAt: safeData.settings?.vyaparCashInHandUpdatedAt || null
+          vyaparCashInHandUpdatedAt: safeData.settings?.vyaparCashInHandUpdatedAt || null,
+          gpsEnabled: Boolean(safeData.settings?.gpsEnabled),
+          storeLat: (safeData.settings?.storeLat !== undefined && safeData.settings?.storeLat !== null && safeData.settings?.storeLat !== '') ? Number(safeData.settings.storeLat) : null,
+          storeLng: (safeData.settings?.storeLng !== undefined && safeData.settings?.storeLng !== null && safeData.settings?.storeLng !== '') ? Number(safeData.settings.storeLng) : null,
+          gpsRadiusMeters: Math.max(10, Number(safeData.settings?.gpsRadiusMeters || 100)),
+          gpsMode: safeData.settings?.gpsMode === 'flag' ? 'flag' : 'strict'
         }
       };
     }
@@ -769,7 +871,12 @@
           systemCashOnHand: rem.settings?.systemCashOnHand !== undefined
             ? Number(rem.settings.systemCashOnHand)
             : Number(loc.settings?.systemCashOnHand || 0),
-          vyaparCashInHandUpdatedAt: rem.settings?.vyaparCashInHandUpdatedAt || loc.settings?.vyaparCashInHandUpdatedAt || null
+          vyaparCashInHandUpdatedAt: rem.settings?.vyaparCashInHandUpdatedAt || loc.settings?.vyaparCashInHandUpdatedAt || null,
+          gpsEnabled: rem.settings?.gpsEnabled !== undefined ? Boolean(rem.settings.gpsEnabled) : Boolean(loc.settings?.gpsEnabled),
+          storeLat: rem.settings?.storeLat ?? loc.settings?.storeLat ?? null,
+          storeLng: rem.settings?.storeLng ?? loc.settings?.storeLng ?? null,
+          gpsRadiusMeters: Number(rem.settings?.gpsRadiusMeters || loc.settings?.gpsRadiusMeters || 100),
+          gpsMode: rem.settings?.gpsMode || loc.settings?.gpsMode || 'strict'
         }
       };
 
@@ -951,7 +1058,9 @@
           try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); } catch (_) {}
           updateSyncStatusUI('synced');
           showCloudConflictBanner(`Synced at ${new Date(syncIso).toLocaleTimeString()} (Daybook: ${prevDbkCount}→${(db.daybookEntries || []).length}, Stock: ${prevStkCount}→${(db.stockMovements || []).length}).`);
-          if (document.getElementById('modal-backdrop')?.classList.contains('hidden')) {
+          const activeEl = document.activeElement;
+          const isTypingStaffDaybook = activeEl && activeEl.dataset && activeEl.dataset.dbkDenom === 'sdbk';
+          if (document.getElementById('modal-backdrop')?.classList.contains('hidden') && !isTypingStaffDaybook) {
             if (currentUser?.role === 'staff') renderStaffDashboard();
             else if (currentUser) renderActiveTab();
           }
@@ -1133,7 +1242,15 @@
         else if (status === 'Half Day') halfDays++;
         else if (status === 'Absent') absentDays++;
         if (entry.status || dt <= today) {
-          attendanceLogs.push({ date: dt, status, timeIn: status === 'Absent' ? '' : entry.timeIn });
+          attendanceLogs.push({
+            date: dt,
+            status,
+            timeIn: status === 'Absent' ? '' : entry.timeIn,
+            gpsLat: status === 'Absent' ? null : entry.gpsLat,
+            gpsLng: status === 'Absent' ? null : entry.gpsLng,
+            gpsDistanceM: status === 'Absent' ? null : entry.gpsDistanceM,
+            gpsStatus: status === 'Absent' ? '' : entry.gpsStatus
+          });
         }
       });
 
@@ -2118,6 +2235,7 @@
         const abss = (db.absentRequests || []).filter(r => r.staffId === stf.id && r.date === dt);
         return {
           staff: stf,
+          att,
           status: att.status || (offDuty ? 'No Duty' : 'Not Logged'),
           timeIn: att.timeIn ? formatTime12Hr(att.timeIn) : '--:--',
           dbkCount: dbks.length,
@@ -2254,7 +2372,7 @@
                   <tr>
                     <th class="text-left px-4 py-2.5">Staff</th>
                     <th class="text-center px-3 py-2.5">Status</th>
-                    <th class="text-center px-3 py-2.5">Time In</th>
+                    <th class="text-center px-3 py-2.5">Time In / GPS</th>
                     <th class="text-right px-3 py-2.5">Daybook Collection</th>
                     <th class="text-center px-3 py-2.5">Requests (Date)</th>
                   </tr>
@@ -2270,7 +2388,10 @@
                       <tr>
                         <td class="px-4 py-3 font-bold text-slate-800">${escapeHtml(r.staff.name)}</td>
                         <td class="px-3 py-3 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${stCls}">${escapeHtml(r.status)}</span></td>
-                        <td class="px-3 py-3 text-center font-mono text-xs font-bold text-slate-700">${escapeHtml(r.timeIn)}</td>
+                        <td class="px-3 py-3 text-center">
+                          <div class="font-mono text-xs font-bold text-slate-700">${escapeHtml(r.timeIn)}</div>
+                          <div class="mt-0.5">${renderGpsBadgeHtml(r.att)}</div>
+                        </td>
                         <td class="px-3 py-3 text-right">
                           <span class="font-black text-slate-900">${r.dbkCount > 0 ? formatPHP(r.dbkCol) : '—'}</span>
                           ${r.dbkPending > 0 ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">${r.dbkPending} pending</span>` : ''}
@@ -2431,7 +2552,7 @@
           : 'Not Submitted';
 
       const attendanceActionHtml = todayStatus
-        ? `<div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-sm text-emerald-900 flex items-center gap-2.5"><i data-lucide="lock" class="w-4 h-4 text-emerald-700 shrink-0"></i><span>Recorded as <strong>${todayStatus}</strong>${todayTimeFormatted ? ` • Checked in at <strong>${todayTimeFormatted}</strong>` : ''}. Contact Admin if a correction is needed.</span></div>`
+        ? `<div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-sm text-emerald-900 flex flex-wrap items-center justify-between gap-2"><div class="flex items-center gap-2.5"><i data-lucide="lock" class="w-4 h-4 text-emerald-700 shrink-0"></i><span>Recorded as <strong>${todayStatus}</strong>${todayTimeFormatted ? ` • Checked in at <strong>${todayTimeFormatted}</strong>` : ''}. Contact Admin if a correction is needed.</span></div>${renderGpsBadgeHtml(todayEntry)}</div>`
         : todayOffDuty
           ? `<div class="bg-indigo-50 border-2 border-indigo-200 rounded-2xl p-4 text-center space-y-2">
                <button type="button" disabled class="w-full py-4 px-4 rounded-xl bg-slate-300 text-slate-600 font-extrabold flex items-center justify-center gap-2 cursor-not-allowed">
@@ -2440,7 +2561,10 @@
                </button>
                <p class="text-xs font-semibold text-indigo-900">${escapeHtml(todayOffDuty.reason || 'Admin announced no duty for this day.')}</p>
              </div>`
-          : `<button onclick="staffTimeInNow('${staff.id}')" class="w-full py-5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold shadow-lg flex flex-col items-center justify-center gap-1 transition"><div class="flex items-center gap-2 text-lg sm:text-xl"><i data-lucide="clock" class="w-6 h-6"></i><span>TIME IN NOW</span></div><span id="staff-live-clock" class="text-xs sm:text-sm font-mono font-bold bg-white/15 px-3 py-0.5 rounded-full">--:-- --</span></button>`;
+          : `<div class="space-y-2.5">
+               <button id="staff-timein-btn" onclick="staffTimeInNow('${staff.id}')" class="w-full py-5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold shadow-lg flex flex-col items-center justify-center gap-1 transition disabled:opacity-60 disabled:cursor-wait"><div class="flex items-center gap-2 text-lg sm:text-xl"><i data-lucide="clock" class="w-6 h-6"></i><span id="staff-timein-btn-label">TIME IN NOW</span></div><span id="staff-live-clock" class="text-xs sm:text-sm font-mono font-bold bg-white/15 px-3 py-0.5 rounded-full">--:-- --</span></button>
+               ${isGpsConfigured() ? `<p class="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 flex items-center justify-center gap-1.5"><i data-lucide="map-pin" class="w-3.5 h-3.5 shrink-0"></i> GPS Check Active: kinahanglan ara ka sa sulod sang <strong>${Math.round(Number(db.settings.gpsRadiusMeters || 100))} m</strong> halin sa tindahan.</p>` : ''}
+             </div>`;
 
       document.getElementById('app').innerHTML = `
         <div class="min-h-screen bg-slate-100 flex flex-col">
@@ -2747,9 +2871,9 @@
               <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between"><h2 class="font-bold text-slate-800 text-sm">My Attendance &amp; Check-In Time Log</h2><span class="text-xs text-slate-400 font-semibold">${myTimeLogs.length} day(s)</span></div>
               <div class="overflow-x-auto max-h-56 overflow-y-auto">
                 <table class="w-full text-sm">
-                  <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Status</th><th class="text-right px-4 py-2.5">Time In</th></tr></thead>
+                  <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Status</th><th class="text-center px-4 py-2.5">GPS</th><th class="text-right px-4 py-2.5">Time In</th></tr></thead>
                   <tbody class="divide-y divide-slate-100">
-                    ${myTimeLogs.length === 0 ? '<tr><td colspan="3" class="px-4 py-6 text-center text-slate-400 text-xs">No attendance logs in selected period.</td></tr>' : myTimeLogs.map(row => `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(row.date)}</td><td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${row.status === 'Present' ? 'bg-emerald-100 text-emerald-800' : row.status === 'Half Day' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700'}">${escapeHtml(row.status)}</span></td><td class="px-4 py-2.5 text-right font-mono text-xs font-bold text-slate-700">${row.timeIn ? formatTime12Hr(row.timeIn) : '--:--'}</td></tr>`).join('')}
+                    ${myTimeLogs.length === 0 ? '<tr><td colspan="4" class="px-4 py-6 text-center text-slate-400 text-xs">No attendance logs in selected period.</td></tr>' : myTimeLogs.map(row => `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(row.date)}</td><td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${row.status === 'Present' ? 'bg-emerald-100 text-emerald-800' : row.status === 'Half Day' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700'}">${escapeHtml(row.status)}</span></td><td class="px-4 py-2.5 text-center">${renderGpsBadgeHtml(row)}</td><td class="px-4 py-2.5 text-right font-mono text-xs font-bold text-slate-700">${row.timeIn ? formatTime12Hr(row.timeIn) : '--:--'}</td></tr>`).join('')}
                   </tbody>
                 </table>
               </div>
@@ -2983,7 +3107,7 @@
       );
     }
 
-    function staffTimeInNow(staffId) {
+    async function staffTimeInNow(staffId) {
       const today = todayStr();
       const offDuty = getActiveOffDutyNoticeForDate(staffId, today);
       if (offDuty) {
@@ -2992,12 +3116,126 @@
         return;
       }
       if (getAttendanceEntry(today, staffId).status) return showToast('Attendance for today is already locked.', 'warning');
+
+      const gpsOn = isGpsConfigured();
+      const gpsMode = db.settings?.gpsMode === 'flag' ? 'flag' : 'strict';
+      const maxRadius = Math.max(10, Number(db.settings?.gpsRadiusMeters || 100));
+      const storeLat = Number(db.settings?.storeLat);
+      const storeLng = Number(db.settings?.storeLng);
+
+      let gpsData = { gpsLat: null, gpsLng: null, gpsAccuracy: null, gpsDistanceM: null, gpsStatus: '' };
+
+      const btn = document.getElementById('staff-timein-btn');
+      const lbl = document.getElementById('staff-timein-btn-label');
+      if (gpsOn || navigator.geolocation) {
+        if (btn) btn.disabled = true;
+        if (lbl) lbl.textContent = gpsOn ? 'CHECKING GPS LOCATION...' : 'TIME IN NOW';
+      }
+
+      if (gpsOn) {
+        try {
+          const pos = await getCurrentPositionAsync(12000);
+          const lat = Number(pos.coords.latitude.toFixed(6));
+          const lng = Number(pos.coords.longitude.toFixed(6));
+          const acc = Math.round(Number(pos.coords.accuracy || 0));
+          const dist = calcDistanceMeters(lat, lng, storeLat, storeLng);
+          const inRange = dist <= maxRadius;
+
+          gpsData = {
+            gpsLat: lat,
+            gpsLng: lng,
+            gpsAccuracy: acc,
+            gpsDistanceM: Math.round(dist),
+            gpsStatus: inRange ? 'IN_RANGE' : 'OUT_OF_RANGE'
+          };
+
+          if (!inRange && gpsMode === 'strict') {
+            addLog(
+              'Attendance',
+              'STAFF_TIME_IN_BLOCKED',
+              `${currentUser.name} blocked from Time In (${formatDistance(dist)} away, limit ${maxRadius} m) at ${lat}, ${lng}`,
+              true
+            );
+            if (btn) btn.disabled = false;
+            if (lbl) lbl.textContent = 'TIME IN NOW';
+            openModal(`
+              <div class="p-6 space-y-4">
+                <div class="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div class="flex items-center gap-2.5">
+                    <div class="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                      <i data-lucide="map-pin-off" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                      <h3 class="text-lg font-extrabold text-slate-900">Malayo pa sa Tindahan!</h3>
+                      <p class="text-xs text-slate-500">Time In Blocked (GPS Geofence)</p>
+                    </div>
+                  </div>
+                  <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+                </div>
+                <p class="text-sm text-slate-700 leading-relaxed">
+                  Ara ka pa sa <strong class="text-rose-600">${formatDistance(dist)}</strong> halin sa store pin.
+                  Kinahanglan ara ka sa sulod sang <strong>${maxRadius} m</strong> para makapag-Time In.
+                </p>
+                <p class="text-xs text-slate-500 bg-slate-50 rounded-xl p-3 border border-slate-200">
+                  GPS Accuracy: <strong>±${acc} m</strong><br />
+                  Coordinates: <span class="font-mono">${lat}, ${lng}</span>
+                </p>
+                <div class="flex justify-end gap-2">
+                  <a href="${getGoogleMapsPinUrl(lat, lng)}" target="_blank" rel="noopener noreferrer" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold hover:bg-slate-50">View Map</a>
+                  <button onclick="closeModal()" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">OK</button>
+                </div>
+              </div>
+            `, 'max-w-md');
+            return;
+          }
+        } catch (err) {
+          if (gpsMode === 'strict') {
+            addLog('Attendance', 'STAFF_TIME_IN_BLOCKED', `${currentUser.name} Time In blocked (GPS error: ${err.message})`, true);
+            if (btn) btn.disabled = false;
+            if (lbl) lbl.textContent = 'TIME IN NOW';
+            showToast(err.message, 'error');
+            return;
+          } else {
+            gpsData.gpsStatus = 'NO_GPS';
+            showToast('GPS unavailable — recorded as No GPS for Admin review.', 'warning');
+          }
+        }
+      } else if (navigator.geolocation) {
+        // Optional passive pin capture when GPS is disabled in settings
+        try {
+          const pos = await getCurrentPositionAsync(5000);
+          gpsData = {
+            gpsLat: Number(pos.coords.latitude.toFixed(6)),
+            gpsLng: Number(pos.coords.longitude.toFixed(6)),
+            gpsAccuracy: Math.round(Number(pos.coords.accuracy || 0)),
+            gpsDistanceM: null,
+            gpsStatus: 'CAPTURED'
+          };
+        } catch (_) {
+          gpsData.gpsStatus = '';
+        }
+      }
+
       const now = new Date();
       const timeIn24 = currentTime24Str();
       const status = getStatusFromTimeIn(timeIn24);
-      setAttendanceEntry(today, staffId, { status, timeIn: timeIn24, timestamp: now.toISOString(), updatedBy: currentUser.name });
-      addLog('Attendance', 'STAFF_TIME_IN', `${currentUser.name} timed in at ${formatTime12Hr(timeIn24)} → auto-marked ${status} on ${today}`, true);
-      showToast(`Timed in at ${formatTime12Hr(timeIn24)} — Marked as ${status}!`, status === 'Present' ? 'success' : 'warning');
+      setAttendanceEntry(today, staffId, {
+        status,
+        timeIn: timeIn24,
+        timestamp: now.toISOString(),
+        updatedBy: currentUser.name,
+        ...gpsData
+      });
+      const gpsLogSuffix = gpsData.gpsDistanceM !== null
+        ? ` | GPS: ${gpsData.gpsStatus} (${formatDistance(gpsData.gpsDistanceM)}, ${gpsData.gpsLat},${gpsData.gpsLng})`
+        : (gpsData.gpsLat !== null ? ` | GPS: ${gpsData.gpsLat},${gpsData.gpsLng}` : (gpsData.gpsStatus === 'NO_GPS' ? ' | GPS: NO_GPS' : ''));
+      addLog('Attendance', 'STAFF_TIME_IN', `${currentUser.name} timed in at ${formatTime12Hr(timeIn24)} → auto-marked ${status} on ${today}${gpsLogSuffix}`, true);
+      showToast(
+        gpsData.gpsStatus === 'OUT_OF_RANGE'
+          ? `Timed in (${status}) — Flagged OUT OF RANGE (${formatDistance(gpsData.gpsDistanceM)})`
+          : `Timed in at ${formatTime12Hr(timeIn24)} — Marked as ${status}!`,
+        gpsData.gpsStatus === 'OUT_OF_RANGE' ? 'warning' : (status === 'Present' ? 'success' : 'warning')
+      );
       renderStaffDashboard();
     }
 
@@ -3650,6 +3888,52 @@
             </div>
           </section>
 
+          <section class="bg-white rounded-2xl border border-emerald-200 shadow-sm p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="map-pin" class="w-4 h-4 text-emerald-600"></i> GPS Geofence for Staff Time-In</h3>
+                <p class="text-xs text-slate-500">Para indi makapag-Time In ang staff samtang ara pa sila sa balay. I-save ang pin samtang ara ka sa tindahan.</p>
+              </div>
+              <label class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer">
+                <input id="gps-enabled-chk" type="checkbox" ${db.settings?.gpsEnabled ? 'checked' : ''} class="w-4 h-4 accent-emerald-700 rounded" />
+                <span>${db.settings?.gpsEnabled ? 'GPS Active' : 'GPS Off'}</span>
+              </label>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label class="text-[11px] font-bold uppercase text-slate-500">Store Latitude</label>
+                <input id="gps-lat" type="number" step="0.000001" value="${db.settings?.storeLat ?? ''}" placeholder="e.g. 6.116400" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono font-semibold" />
+              </div>
+              <div>
+                <label class="text-[11px] font-bold uppercase text-slate-500">Store Longitude</label>
+                <input id="gps-lng" type="number" step="0.000001" value="${db.settings?.storeLng ?? ''}" placeholder="e.g. 125.171600" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono font-semibold" />
+              </div>
+              <div>
+                <label class="text-[11px] font-bold uppercase text-slate-500">Allowed Radius (meters)</label>
+                <input id="gps-radius" type="number" min="10" max="5000" step="5" value="${Number(db.settings?.gpsRadiusMeters || 100)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
+              </div>
+              <div>
+                <label class="text-[11px] font-bold uppercase text-slate-500">Mode</label>
+                <select id="gps-mode" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold">
+                  <option value="strict" ${db.settings?.gpsMode !== 'flag' ? 'selected' : ''}>Strict (Block if far)</option>
+                  <option value="flag" ${db.settings?.gpsMode === 'flag' ? 'selected' : ''}>Flag Only (Allow + Warn)</option>
+                </select>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="useCurrentLocationAsStorePin()" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm">
+                  <i data-lucide="crosshair" class="w-4 h-4"></i> Use Current Location as Store Pin
+                </button>
+                ${(db.settings?.storeLat !== null && db.settings?.storeLng !== null && db.settings?.storeLat !== undefined && db.settings?.storeLng !== undefined)
+                  ? `<a href="${getGoogleMapsPinUrl(db.settings.storeLat, db.settings.storeLng)}" target="_blank" rel="noopener noreferrer" class="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1"><i data-lucide="external-link" class="w-3.5 h-3.5"></i> View Store Pin</a>`
+                  : ''}
+              </div>
+              <button type="button" onclick="saveGpsSettings()" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm">Save GPS Settings</button>
+            </div>
+            <p class="text-[11px] text-slate-400">Note: GPS works best when hosted on HTTPS (GitHub Pages / Netlify) and with browser Location permission allowed.</p>
+          </section>
+
           <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-3">
@@ -3663,11 +3947,11 @@
             </div>
             <div class="overflow-x-auto">
               <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500"><tr><th class="text-left px-4 py-2.5">Staff</th><th class="text-center px-4 py-2.5">Status</th><th class="text-center px-4 py-2.5">Time In</th><th class="text-right px-4 py-2.5">Set / Edit</th></tr></thead>
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500"><tr><th class="text-left px-4 py-2.5">Staff</th><th class="text-center px-3 py-2.5">Status</th><th class="text-center px-3 py-2.5">Time In</th><th class="text-center px-3 py-2.5">GPS Pin</th><th class="text-right px-4 py-2.5">Set / Edit</th></tr></thead>
                 <tbody class="divide-y divide-slate-100">${db.staff.map(s => {
                   const att = getAttendanceEntry(attendanceDate, s.id);
                   const st = att.status;
-                  return `<tr><td class="px-4 py-2.5 font-bold">${escapeHtml(s.name)}</td><td class="px-4 py-2.5 text-center">${st ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${st === 'Present' ? 'bg-emerald-100 text-emerald-800' : st === 'Half Day' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700'}">${st}</span>` : '<span class="text-xs text-slate-400">Not set</span>'}</td><td class="px-4 py-2.5 text-center"><input type="time" value="${escapeHtml(att.timeIn || '')}" ${st === 'Absent' ? 'disabled' : ''} onchange="adminUpdateTimeIn('${s.id}', this.value)" class="px-2 py-1 rounded-lg border border-slate-200 text-xs font-mono font-semibold" /></td><td class="px-4 py-2.5 text-right whitespace-nowrap">${['Present', 'Half Day', 'Absent'].map(opt => `<button onclick="adminSetAttendance('${s.id}', '${opt}')" class="px-2 py-1 rounded-lg text-[11px] font-bold ml-1 ${st === opt ? 'bg-emerald-700 text-white' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'}">${opt}</button>`).join('')}</td></tr>`;
+                  return `<tr><td class="px-4 py-2.5 font-bold">${escapeHtml(s.name)}</td><td class="px-3 py-2.5 text-center">${st ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${st === 'Present' ? 'bg-emerald-100 text-emerald-800' : st === 'Half Day' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700'}">${st}</span>` : '<span class="text-xs text-slate-400">Not set</span>'}</td><td class="px-3 py-2.5 text-center"><input type="time" value="${escapeHtml(att.timeIn || '')}" ${st === 'Absent' ? 'disabled' : ''} onchange="adminUpdateTimeIn('${s.id}', this.value)" class="px-2 py-1 rounded-lg border border-slate-200 text-xs font-mono font-semibold" /></td><td class="px-3 py-2.5 text-center whitespace-nowrap">${renderGpsBadgeHtml(att)}</td><td class="px-4 py-2.5 text-right whitespace-nowrap">${['Present', 'Half Day', 'Absent'].map(opt => `<button onclick="adminSetAttendance('${s.id}', '${opt}')" class="px-2 py-1 rounded-lg text-[11px] font-bold ml-1 ${st === opt ? 'bg-emerald-700 text-white' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'}">${opt}</button>`).join('')}</td></tr>`;
                 }).join('')}</tbody>
               </table>
             </div>
@@ -3694,18 +3978,63 @@
       `;
     }
 
+    async function useCurrentLocationAsStorePin() {
+      try {
+        showToast('Getting current store location...', 'info');
+        const pos = await getCurrentPositionAsync(12000);
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        const acc = Math.round(Number(pos.coords.accuracy || 0));
+        const latEl = document.getElementById('gps-lat');
+        const lngEl = document.getElementById('gps-lng');
+        const chkEl = document.getElementById('gps-enabled-chk');
+        if (latEl) latEl.value = lat;
+        if (lngEl) lngEl.value = lng;
+        if (chkEl) chkEl.checked = true;
+        saveGpsSettings();
+        showToast(`Store pin captured! (Accuracy ±${acc} m)`, 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    function saveGpsSettings() {
+      const enabled = Boolean(document.getElementById('gps-enabled-chk')?.checked);
+      const latRaw = document.getElementById('gps-lat')?.value?.trim();
+      const lngRaw = document.getElementById('gps-lng')?.value?.trim();
+      const radius = Math.max(10, Math.min(5000, Number(document.getElementById('gps-radius')?.value || 100)));
+      const mode = document.getElementById('gps-mode')?.value === 'flag' ? 'flag' : 'strict';
+
+      if (enabled && (!latRaw || !lngRaw || Number.isNaN(Number(latRaw)) || Number.isNaN(Number(lngRaw)))) {
+        showToast('Please enter valid Store Latitude & Longitude first (or click Use Current Location).', 'error');
+        return;
+      }
+
+      db.settings.gpsEnabled = enabled;
+      db.settings.storeLat = (latRaw !== '' && latRaw !== undefined && !Number.isNaN(Number(latRaw))) ? Number(latRaw) : null;
+      db.settings.storeLng = (lngRaw !== '' && lngRaw !== undefined && !Number.isNaN(Number(lngRaw))) ? Number(lngRaw) : null;
+      db.settings.gpsRadiusMeters = radius;
+      db.settings.gpsMode = mode;
+
+      addLog('Attendance', 'GPS_SETTINGS', `GPS ${enabled ? 'ENABLED' : 'DISABLED'} | Pin: ${db.settings.storeLat ?? 'none'}, ${db.settings.storeLng ?? 'none'} | Radius: ${radius}m | Mode: ${mode}`, true);
+      saveDB();
+      showToast(enabled ? `GPS Geofence saved (${radius} m, ${mode})!` : 'GPS Geofence turned off.', 'success');
+      renderActiveTab();
+    }
+
     function adminSetAttendance(staffId, status) {
       const existing = getAttendanceEntry(attendanceDate, staffId);
       const timeIn = status === 'Absent' ? '' : (existing.timeIn || currentTime24Str());
-      setAttendanceEntry(attendanceDate, staffId, { status, timeIn, timestamp: new Date().toISOString(), updatedBy: currentUser.name });
+      setAttendanceEntry(attendanceDate, staffId, { ...existing, status, timeIn, timestamp: new Date().toISOString(), updatedBy: currentUser.name });
       addLog('Attendance', 'ADMIN_SET', `Set ${db.staff.find(s => s.id === staffId)?.name || staffId} to ${status} on ${attendanceDate}`);
       saveDB(); showToast('Attendance updated!', 'success'); renderActiveTab();
     }
 
     function adminUpdateTimeIn(staffId, time24) {
       if (!time24) return;
+      const existing = getAttendanceEntry(attendanceDate, staffId);
       const autoStatus = getStatusFromTimeIn(time24);
-      setAttendanceEntry(attendanceDate, staffId, { status: autoStatus, timeIn: time24, timestamp: new Date().toISOString(), updatedBy: currentUser.name });
+      setAttendanceEntry(attendanceDate, staffId, { ...existing, status: autoStatus, timeIn: time24, timestamp: new Date().toISOString(), updatedBy: currentUser.name });
       addLog('Attendance', 'ADMIN_TIME_IN', `Updated Time In for ${db.staff.find(s => s.id === staffId)?.name || staffId} to ${formatTime12Hr(time24)} (${autoStatus})`);
       saveDB(); showToast(`Time In updated (${autoStatus})!`, 'success'); renderActiveTab();
     }
@@ -4251,3 +4580,4 @@
   </script>
 </body>
 </html>
+```
