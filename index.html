@@ -1854,8 +1854,8 @@
               <p class="text-sm text-slate-500">Staff counts sent for approval are based on <strong>Vyapar Daybook</strong> expected collection.</p>
             </div>
             <div class="flex flex-wrap gap-2">
-              <button onclick="openVyaparDbModal('sales')" class="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
-                <i data-lucide="database" class="w-4 h-4"></i> Import Vyapar (.vyb)
+              <button onclick="openVyaparDbModal('daybook')" class="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                <i data-lucide="database" class="w-4 h-4"></i> Import Vyapar Daybook (.vyb)
               </button>
               <button onclick="openDaybookModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
                 <i data-lucide="book-open-check" class="w-4 h-4"></i> New Daybook Entry
@@ -3658,8 +3658,8 @@
               <p class="text-sm text-slate-500">Final audit expected cash uses <strong>Vyapar Cash in Hand (System Cash on Hand)</strong>; staff submissions use <strong>Vyapar Daybook</strong>.</p>
             </div>
             <div class="flex flex-wrap gap-2">
-              <button onclick="openVyaparDbModal('sales')" class="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
-                <i data-lucide="database" class="w-4 h-4"></i> Sync Vyapar Cash in Hand
+              <button onclick="openVyaparDbModal('cash_in_hand')" class="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                <i data-lucide="wallet" class="w-4 h-4"></i> Sync Vyapar Cash in Hand
               </button>
               <button onclick="openCashAuditModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
                 <i data-lucide="calculator" class="w-4 h-4"></i> New Cash Audit
@@ -4201,14 +4201,24 @@
     let vyaparSqlDb = null;
     let vyaparCurrentMode = 'sales';
 
-    async function openVyaparDbModal(mode = 'sales') {
+    async function openVyaparDbModal(mode = 'cash_in_hand') {
       vyaparCurrentMode = mode;
+      const modeTitle = mode === 'cash_in_hand'
+        ? 'Cash in Hand (Overall Balance)'
+        : (mode === 'daybook' || mode === 'sales')
+          ? 'Daybook (Daily Collection)'
+          : 'Stock Out';
+      const modeDesc = mode === 'cash_in_hand'
+        ? 'Computes the total running Cash in Hand across all Vyapar transactions &amp; cash adjustments (not just one day).'
+        : (mode === 'daybook' || mode === 'sales')
+          ? 'Reads per-date cash sales from Vyapar so Admin can verify staff Daybook submissions.'
+          : 'Reads sold item quantities from Vyapar line items.';
       openModal(`
         <div class="p-6 space-y-4">
           <div class="flex items-center justify-between border-b border-slate-100 pb-3">
             <div>
-              <h3 class="text-lg font-extrabold flex items-center gap-2"><i data-lucide="database" class="w-5 h-5 text-blue-600"></i> Direct Vyapar ${mode === 'sales' ? 'Cash in Hand & Daybook' : 'Stock Out'} Sync (.vyb / .vyp)</h3>
-              <p class="text-xs text-slate-500">Reads your Vyapar backup locally in your browser — nothing is uploaded externally.</p>
+              <h3 class="text-lg font-extrabold flex items-center gap-2"><i data-lucide="database" class="w-5 h-5 text-blue-600"></i> Sync Vyapar ${modeTitle}</h3>
+              <p class="text-xs text-slate-500">${modeDesc}</p>
             </div>
             <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
           </div>
@@ -4254,8 +4264,10 @@
         const tablesRes = vyaparSqlDb.exec("SELECT name FROM sqlite_master WHERE type='table'");
         const tables = (tablesRes[0]?.values || []).map(r => r[0]);
 
-        if (vyaparCurrentMode === 'sales') {
-          renderVyaparSalesPreview(tables, statusEl, previewEl);
+        if (vyaparCurrentMode === 'cash_in_hand') {
+          renderVyaparCashInHandPreview(tables, statusEl, previewEl);
+        } else if (vyaparCurrentMode === 'daybook' || vyaparCurrentMode === 'sales') {
+          renderVyaparDaybookPreview(tables, statusEl, previewEl);
         } else {
           renderVyaparStockPreview(tables, statusEl, previewEl);
         }
@@ -4264,31 +4276,125 @@
       }
     }
 
-    function renderVyaparSalesPreview(tables, statusEl, previewEl) {
+    function computeVyaparCashInHandBreakdown(tables) {
       const txnTable = tables.find(t => t.toLowerCase() === 'kb_transactions');
       if (!txnTable) throw new Error('Could not find kb_transactions table in this Vyapar backup.');
 
-      let vyaparCashInHand = 0;
-      try {
-        const ciRes = vyaparSqlDb.exec(`
-          SELECT
-            SUM(CASE WHEN txn_type IN (1, 3, 16, 17, 27) THEN COALESCE(txn_cash_amount, 0)
-                     WHEN txn_type IN (2, 4, 7, 28) THEN -COALESCE(txn_cash_amount, 0)
-                     ELSE 0 END) AS net_cash
-          FROM kb_transactions
-        `);
-        vyaparCashInHand = Number(ciRes[0]?.values?.[0]?.[0] || 0);
+      // Detect Cash payment_type_id if kb_paymentTypes exists (avoids counting Bank/GCash as physical cash)
+      let cashFilterSql = '';
+      let cashFilterNote = 'All txn_cash_amount rows';
+      const ptTable = tables.find(t => t.toLowerCase() === 'kb_paymenttypes');
+      if (ptTable) {
+        try {
+          const ptRes = vyaparSqlDb.exec(`SELECT payment_type_id, payment_type_name FROM ${ptTable}`);
+          const ptRows = ptRes[0]?.values || [];
+          const cashIds = ptRows
+            .filter(r => String(r[1] || '').toLowerCase().trim() === 'cash')
+            .map(r => Number(r[0]))
+            .filter(n => !Number.isNaN(n));
+          if (cashIds.length > 0) {
+            // Check if txn_payment_type_id column exists on kb_transactions
+            const colRes = vyaparSqlDb.exec(`PRAGMA table_info(${txnTable})`);
+            const cols = (colRes[0]?.values || []).map(r => String(r[1] || '').toLowerCase());
+            if (cols.includes('txn_payment_type_id')) {
+              cashFilterSql = `AND (txn_payment_type_id IN (${cashIds.join(',')}) OR txn_payment_type_id IS NULL OR txn_payment_type_id = 0)`;
+              cashFilterNote = `Filtered to Cash payment type (ID ${cashIds.join(', ')})`;
+            }
+          }
+        } catch (_) {}
+      }
 
-        const adjTable = tables.find(t => t.toLowerCase() === 'kb_cash_adjustments');
-        if (adjTable) {
+      let totalCashIn = 0;
+      let totalCashOut = 0;
+      let cashAdjustAdd = 0;
+      let cashAdjustReduce = 0;
+
+      // Cash In types: 1 = Sale, 3 = Payment-In, 16 = Sale/POS Cash, 17 = Other Income / Purchase Return (cash received), 27 = Loan Received/Cash In
+      // Cash Out types: 2 = Purchase, 4 = Payment-Out, 7 = Expense, 28 = Cash Out / Loan Given
+      const txnRes = vyaparSqlDb.exec(`
+        SELECT
+          SUM(CASE WHEN txn_type IN (1, 3, 16, 17, 27) THEN COALESCE(txn_cash_amount, 0) ELSE 0 END) AS cash_in,
+          SUM(CASE WHEN txn_type IN (2, 4, 7, 28) THEN COALESCE(txn_cash_amount, 0) ELSE 0 END) AS cash_out
+        FROM ${txnTable}
+        WHERE 1=1 ${cashFilterSql}
+      `);
+      totalCashIn = Number(txnRes[0]?.values?.[0]?.[0] || 0);
+      totalCashOut = Number(txnRes[0]?.values?.[0]?.[1] || 0);
+
+      const adjTable = tables.find(t => t.toLowerCase() === 'kb_cash_adjustments');
+      if (adjTable) {
+        try {
           const adjRes = vyaparSqlDb.exec(`
-            SELECT SUM(CASE WHEN adj_type IN (1, 'add', 'ADD') THEN COALESCE(adj_amount, 0)
-                            ELSE -COALESCE(adj_amount, 0) END)
+            SELECT
+              SUM(CASE WHEN adj_type IN (1, 'add', 'ADD') THEN COALESCE(adj_amount, 0) ELSE 0 END) AS add_amt,
+              SUM(CASE WHEN adj_type NOT IN (1, 'add', 'ADD') THEN COALESCE(adj_amount, 0) ELSE 0 END) AS red_amt
             FROM ${adjTable}
           `);
-          vyaparCashInHand += Number(adjRes[0]?.values?.[0]?.[0] || 0);
-        }
-      } catch (_) {}
+          cashAdjustAdd = Number(adjRes[0]?.values?.[0]?.[0] || 0);
+          cashAdjustReduce = Number(adjRes[0]?.values?.[0]?.[1] || 0);
+        } catch (_) {}
+      }
+
+      const netCashInHand = (totalCashIn - totalCashOut) + (cashAdjustAdd - cashAdjustReduce);
+      return {
+        totalCashIn,
+        totalCashOut,
+        cashAdjustAdd,
+        cashAdjustReduce,
+        netCashInHand,
+        cashFilterNote
+      };
+    }
+
+    function renderVyaparCashInHandPreview(tables, statusEl, previewEl) {
+      const b = computeVyaparCashInHandBreakdown(tables);
+
+      statusEl.innerHTML = `<span class="text-emerald-700">✓ Computed overall Vyapar Cash in Hand balance!</span>`;
+      previewEl.classList.remove('hidden');
+      previewEl.innerHTML = `
+        <div class="bg-slate-900 text-white rounded-2xl p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p class="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">Vyapar Cash in Hand (Kabuuhan / Running Balance)</p>
+              <p class="text-3xl font-black text-emerald-300 mt-1">${formatPHP(b.netCashInHand)}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${escapeHtml(b.cashFilterNote)}</p>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+            <div class="bg-white/10 rounded-xl p-3 border border-white/10">
+              <p class="text-[10px] uppercase text-emerald-200 font-bold">Total Cash In</p>
+              <p class="text-sm font-black text-emerald-300 mt-0.5">+${formatPHP(b.totalCashIn)}</p>
+            </div>
+            <div class="bg-white/10 rounded-xl p-3 border border-white/10">
+              <p class="text-[10px] uppercase text-rose-200 font-bold">Total Cash Out</p>
+              <p class="text-sm font-black text-rose-300 mt-0.5">-${formatPHP(b.totalCashOut)}</p>
+            </div>
+            <div class="bg-white/10 rounded-xl p-3 border border-white/10">
+              <p class="text-[10px] uppercase text-sky-200 font-bold">Adjustments (+)</p>
+              <p class="text-sm font-black text-sky-300 mt-0.5">+${formatPHP(b.cashAdjustAdd)}</p>
+            </div>
+            <div class="bg-white/10 rounded-xl p-3 border border-white/10">
+              <p class="text-[10px] uppercase text-amber-200 font-bold">Adjustments (-)</p>
+              <p class="text-sm font-black text-amber-300 mt-0.5">-${formatPHP(b.cashAdjustReduce)}</p>
+            </div>
+          </div>
+          <div class="bg-white/5 border border-white/15 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="flex-1">
+              <label class="text-[11px] font-bold text-slate-300 block">Confirm / Adjust exact Cash in Hand (₱) if needed:</label>
+              <input id="vyapar-cih-confirm" type="number" step="0.01" value="${b.netCashInHand.toFixed(2)}" class="w-full sm:w-56 mt-1 px-3 py-2 rounded-lg bg-slate-800 border border-slate-600 text-white font-black text-sm outline-none focus:border-emerald-400" />
+            </div>
+            <button type="button" onclick="syncVyaparCashInHand(document.getElementById('vyapar-cih-confirm').value)"
+              class="px-5 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-emerald-950 text-sm font-black shadow shrink-0">
+              Save as System Cash on Hand
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderVyaparDaybookPreview(tables, statusEl, previewEl) {
+      const txnTable = tables.find(t => t.toLowerCase() === 'kb_transactions');
+      if (!txnTable) throw new Error('Could not find kb_transactions table in this Vyapar backup.');
 
       const res = vyaparSqlDb.exec(`
         SELECT txn_date,
@@ -4296,7 +4402,7 @@
                SUM(COALESCE(txn_balance_amount, 0)) AS credit_total,
                SUM(COALESCE(txn_cash_amount, 0) + COALESCE(txn_balance_amount, 0)) AS gross_total,
                COUNT(*) AS inv_count
-        FROM kb_transactions
+        FROM ${txnTable}
         WHERE txn_type IN (1, 16)
         GROUP BY txn_date
         ORDER BY txn_date DESC
@@ -4304,20 +4410,9 @@
       `);
       const rows = res[0]?.values || [];
 
-      statusEl.innerHTML = `<span class="text-emerald-700">✓ Loaded Vyapar Cash in Hand &amp; ${rows.length} recent daybook date(s)!</span>`;
+      statusEl.innerHTML = `<span class="text-emerald-700">✓ Loaded ${rows.length} recent Vyapar Daybook date(s) (per-day cash only)!</span>`;
       previewEl.classList.remove('hidden');
       previewEl.innerHTML = `
-        <div class="bg-emerald-950 text-white rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p class="text-[10px] font-bold uppercase text-emerald-300">Vyapar Cash in Hand (Final Audit Basis)</p>
-            <p class="text-2xl font-black text-emerald-300 mt-0.5">${formatPHP(vyaparCashInHand)}</p>
-          </div>
-          <button type="button" onclick="syncVyaparCashInHand(${vyaparCashInHand})"
-            class="px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-emerald-950 text-xs font-black shadow">
-            Use as System Cash on Hand
-          </button>
-        </div>
-
         <div class="overflow-x-auto max-h-64 overflow-y-auto rounded-xl border border-slate-200">
           <table class="w-full text-xs">
             <thead class="bg-slate-50 uppercase text-slate-500 sticky top-0">
@@ -4361,6 +4456,7 @@
       db.settings.vyaparCashInHandUpdatedAt = new Date().toISOString();
       addLog('Cash Audit', 'VYAPAR_CASH_SYNC', `Synced System Cash on Hand from Vyapar Cash in Hand: ${formatPHP(num)}`, true);
       saveDB(false, true);
+      closeModal();
       showToast(`System Cash on Hand synced to Vyapar: ${formatPHP(num)}`, 'success');
       if (activeTab === 'cash') renderActiveTab();
     }
