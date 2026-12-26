@@ -655,8 +655,14 @@
           lastSync: null,
           autoSync: true,
           presentCutoffTime: '08:30',
-          systemCashOnHand: 0,
-          vyaparCashInHandUpdatedAt: null,
+          systemCashOnHand: 616400,
+          vyaparCashInHandUpdatedAt: '2026-12-26T08:06:00.000Z',
+          vyaparBankTotal: 1784165.46,
+          vyaparBanks: [
+            { name: 'RCBC', balance: 1532258.11 },
+            { name: 'BDO', balance: 157039.40 },
+            { name: 'Gcash', balance: 47821.82 }
+          ],
           gpsEnabled: false,
           storeLat: null,
           storeLng: null,
@@ -754,8 +760,10 @@
           lastSync: safeData.settings?.lastSync || null,
           autoSync: safeData.settings?.autoSync !== undefined ? Boolean(safeData.settings.autoSync) : true,
           presentCutoffTime: safeData.settings?.presentCutoffTime || '08:30',
-          systemCashOnHand: Number(safeData.settings?.systemCashOnHand || 0),
+          systemCashOnHand: safeData.settings?.systemCashOnHand !== undefined ? Number(safeData.settings.systemCashOnHand) : 616400,
           vyaparCashInHandUpdatedAt: safeData.settings?.vyaparCashInHandUpdatedAt || null,
+          vyaparBankTotal: Number(safeData.settings?.vyaparBankTotal ?? 0),
+          vyaparBanks: Array.isArray(safeData.settings?.vyaparBanks) ? safeData.settings.vyaparBanks : [],
           gpsEnabled: Boolean(safeData.settings?.gpsEnabled),
           storeLat: (safeData.settings?.storeLat !== undefined && safeData.settings?.storeLat !== null && safeData.settings?.storeLat !== '') ? Number(safeData.settings.storeLat) : null,
           storeLng: (safeData.settings?.storeLng !== undefined && safeData.settings?.storeLng !== null && safeData.settings?.storeLng !== '') ? Number(safeData.settings.storeLng) : null,
@@ -872,6 +880,8 @@
             ? Number(rem.settings.systemCashOnHand)
             : Number(loc.settings?.systemCashOnHand || 0),
           vyaparCashInHandUpdatedAt: rem.settings?.vyaparCashInHandUpdatedAt || loc.settings?.vyaparCashInHandUpdatedAt || null,
+          vyaparBankTotal: rem.settings?.vyaparBankTotal !== undefined ? Number(rem.settings.vyaparBankTotal) : Number(loc.settings?.vyaparBankTotal || 0),
+          vyaparBanks: Array.isArray(rem.settings?.vyaparBanks) && rem.settings.vyaparBanks.length > 0 ? rem.settings.vyaparBanks : (Array.isArray(loc.settings?.vyaparBanks) ? loc.settings.vyaparBanks : []),
           gpsEnabled: rem.settings?.gpsEnabled !== undefined ? Boolean(rem.settings.gpsEnabled) : Boolean(loc.settings?.gpsEnabled),
           storeLat: rem.settings?.storeLat ?? loc.settings?.storeLat ?? null,
           storeLng: rem.settings?.storeLng ?? loc.settings?.storeLng ?? null,
@@ -3688,7 +3698,7 @@
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div class="bg-white/10 rounded-xl p-3 border border-white/10">
-                <p class="text-[10px] font-bold uppercase text-slate-300">Expected (Vyapar Cash in Hand)</p>
+                <p class="text-[10px] font-bold uppercase text-slate-300">Expected (Vyapar Cash In-Hand)</p>
                 <p class="text-lg font-black text-white mt-0.5">${formatPHP(sum.systemCashOnHand)}</p>
               </div>
               <div class="bg-white/10 rounded-xl p-3 border border-white/10">
@@ -3700,6 +3710,37 @@
                 <p class="text-lg font-black ${sum.systemCashVariance < 0 ? 'text-rose-400' : sum.systemCashVariance > 0 ? 'text-emerald-300' : 'text-sky-300'} mt-0.5">${(sum.systemCashVariance > 0 ? '+' : '') + formatPHP(sum.systemCashVariance)} (${varianceStatusLabel(sum.systemCashVariance)})</p>
               </div>
             </div>
+            ${(() => {
+              const banks = Array.isArray(db.settings?.vyaparBanks) ? db.settings.vyaparBanks : [];
+              const bankTotal = Number(db.settings?.vyaparBankTotal || 0);
+              if (banks.length === 0 && bankTotal <= 0) return '';
+              const listedSum = banks.reduce((s, b) => s + Number(b.balance || 0), 0);
+              const unallocated = bankTotal - listedSum;
+              return `
+                <div class="border-t border-white/10 pt-3 space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <p class="text-[11px] font-extrabold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                      <i data-lucide="landmark" class="w-3.5 h-3.5"></i> Vyapar Bank Balance Allocation (Reference Only — Separate from Cash In-Hand)
+                    </p>
+                    <span class="text-sm font-black text-sky-300">${formatPHP(bankTotal)}</span>
+                  </div>
+                  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    ${banks.map(b => `
+                      <div class="bg-white/5 rounded-xl px-3 py-2 border border-white/10 flex items-center justify-between gap-2 text-xs">
+                        <span class="font-bold text-slate-200">${escapeHtml(b.name)}</span>
+                        <span class="font-black text-white">${formatPHP(b.balance)}</span>
+                      </div>
+                    `).join('')}
+                    ${Math.abs(unallocated) > 0.01 ? `
+                      <div class="bg-amber-500/15 rounded-xl px-3 py-2 border border-amber-400/30 flex items-center justify-between gap-2 text-xs">
+                        <span class="font-bold text-amber-200">Other / Unlisted</span>
+                        <span class="font-black text-amber-300">${formatPHP(unallocated)}</span>
+                      </div>
+                    ` : ''}
+                  </div>
+                </div>
+              `;
+            })()}
           </section>
 
           <section class="bg-white rounded-2xl border border-emerald-200 shadow-sm p-5 space-y-4">
@@ -4280,69 +4321,125 @@
       const txnTable = tables.find(t => t.toLowerCase() === 'kb_transactions');
       if (!txnTable) throw new Error('Could not find kb_transactions table in this Vyapar backup.');
 
-      // Detect Cash payment_type_id if kb_paymentTypes exists (avoids counting Bank/GCash as physical cash)
-      let cashFilterSql = '';
-      let cashFilterNote = 'All txn_cash_amount rows';
+      // Inspect columns on kb_transactions
+      const txnColsRes = vyaparSqlDb.exec(`PRAGMA table_info(${txnTable})`);
+      const txnCols = (txnColsRes[0]?.values || []).map(r => String(r[1] || '').toLowerCase());
+      const hasPayTypeCol = txnCols.includes('txn_payment_type_id');
+      const hasCashAmtCol = txnCols.includes('txn_cash_amount');
+      const cashCol = hasCashAmtCol ? 'COALESCE(txn_cash_amount, 0)' : '0';
+
+      // Read payment types (Cash vs RCBC / BDO / GCash)
+      let cashIds = [1];
+      let bankAccounts = [];
+      let cashFilterNote = 'Default Cash ID (1)';
       const ptTable = tables.find(t => t.toLowerCase() === 'kb_paymenttypes');
       if (ptTable) {
         try {
-          const ptRes = vyaparSqlDb.exec(`SELECT payment_type_id, payment_type_name FROM ${ptTable}`);
+          const ptColsRes = vyaparSqlDb.exec(`PRAGMA table_info(${ptTable})`);
+          const ptCols = (ptColsRes[0]?.values || []).map(r => String(r[1] || '').toLowerCase());
+          const idCol = ptCols.includes('payment_type_id') ? 'payment_type_id' : ptCols[0];
+          const nameCol = ptCols.includes('payment_type_name') ? 'payment_type_name' : (ptCols.includes('payment_type') ? 'payment_type' : ptCols[1]);
+          const balCol = ptCols.includes('current_balance') ? 'current_balance' : (ptCols.includes('opening_balance') ? 'opening_balance' : null);
+          const ptRes = vyaparSqlDb.exec(`SELECT ${idCol}, ${nameCol}${balCol ? `, ${balCol}` : ''} FROM ${ptTable}`);
           const ptRows = ptRes[0]?.values || [];
-          const cashIds = ptRows
-            .filter(r => String(r[1] || '').toLowerCase().trim() === 'cash')
-            .map(r => Number(r[0]))
-            .filter(n => !Number.isNaN(n));
-          if (cashIds.length > 0) {
-            // Check if txn_payment_type_id column exists on kb_transactions
-            const colRes = vyaparSqlDb.exec(`PRAGMA table_info(${txnTable})`);
-            const cols = (colRes[0]?.values || []).map(r => String(r[1] || '').toLowerCase());
-            if (cols.includes('txn_payment_type_id')) {
-              cashFilterSql = `AND (txn_payment_type_id IN (${cashIds.join(',')}) OR txn_payment_type_id IS NULL OR txn_payment_type_id = 0)`;
-              cashFilterNote = `Filtered to Cash payment type (ID ${cashIds.join(', ')})`;
-            }
+          const foundCash = ptRows.filter(r => String(r[1] || '').toLowerCase().trim() === 'cash').map(r => Number(r[0])).filter(n => !Number.isNaN(n));
+          if (foundCash.length > 0) {
+            cashIds = foundCash;
+            cashFilterNote = `Cash payment type ID (${cashIds.join(', ')})`;
+          }
+          bankAccounts = ptRows
+            .filter(r => String(r[1] || '').toLowerCase().trim() !== 'cash')
+            .map(r => ({ id: Number(r[0]), name: String(r[1] || 'Bank'), balance: balCol ? Number(r[2] || 0) : 0 }));
+        } catch (_) {}
+      }
+
+      const cashFilterSql = hasPayTypeCol
+        ? `AND (txn_payment_type_id IN (${cashIds.join(',')}) OR txn_payment_type_id IS NULL OR txn_payment_type_id = 0)`
+        : '';
+
+      // Compute Cash In & Cash Out across Vyapar txn_types
+      const txnRes = vyaparSqlDb.exec(`
+        SELECT
+          SUM(CASE WHEN txn_type IN (1, 3, 16, 17, 27, 20, 21) THEN ${cashCol} ELSE 0 END) AS cash_in,
+          SUM(CASE WHEN txn_type IN (2, 4, 7, 28, 6, 22, 23) THEN ${cashCol} ELSE 0 END) AS cash_out
+        FROM ${txnTable}
+        WHERE 1=1 ${cashFilterSql}
+      `);
+      const totalCashIn = Number(txnRes[0]?.values?.[0]?.[0] || 0);
+      const totalCashOut = Number(txnRes[0]?.values?.[0]?.[1] || 0);
+
+      // Compute Cash Adjustments table safely
+      let cashAdjustAdd = 0;
+      let cashAdjustReduce = 0;
+      const adjTable = tables.find(t => t.toLowerCase() === 'kb_cash_adjustments');
+      if (adjTable) {
+        try {
+          const aColsRes = vyaparSqlDb.exec(`PRAGMA table_info(${adjTable})`);
+          const aCols = (aColsRes[0]?.values || []).map(r => String(r[1] || '').toLowerCase());
+          const typeCol = aCols.includes('adj_type') ? 'adj_type' : (aCols.includes('cash_adj_type') ? 'cash_adj_type' : null);
+          const amtCol = aCols.includes('adj_amount') ? 'adj_amount' : (aCols.includes('cash_adj_amount') ? 'cash_adj_amount' : null);
+          if (typeCol && amtCol) {
+            const adjRes = vyaparSqlDb.exec(`
+              SELECT
+                SUM(CASE WHEN ${typeCol} IN (1, '1', 'add', 'ADD', 'Add Cash') THEN COALESCE(${amtCol}, 0) ELSE 0 END) AS add_amt,
+                SUM(CASE WHEN ${typeCol} NOT IN (1, '1', 'add', 'ADD', 'Add Cash') THEN COALESCE(${amtCol}, 0) ELSE 0 END) AS red_amt
+              FROM ${adjTable}
+            `);
+            cashAdjustAdd = Number(adjRes[0]?.values?.[0]?.[0] || 0);
+            cashAdjustReduce = Number(adjRes[0]?.values?.[0]?.[1] || 0);
           }
         } catch (_) {}
       }
 
-      let totalCashIn = 0;
-      let totalCashOut = 0;
-      let cashAdjustAdd = 0;
-      let cashAdjustReduce = 0;
-
-      // Cash In types: 1 = Sale, 3 = Payment-In, 16 = Sale/POS Cash, 17 = Other Income / Purchase Return (cash received), 27 = Loan Received/Cash In
-      // Cash Out types: 2 = Purchase, 4 = Payment-Out, 7 = Expense, 28 = Cash Out / Loan Given
-      const txnRes = vyaparSqlDb.exec(`
-        SELECT
-          SUM(CASE WHEN txn_type IN (1, 3, 16, 17, 27) THEN COALESCE(txn_cash_amount, 0) ELSE 0 END) AS cash_in,
-          SUM(CASE WHEN txn_type IN (2, 4, 7, 28) THEN COALESCE(txn_cash_amount, 0) ELSE 0 END) AS cash_out
-        FROM ${txnTable}
-        WHERE 1=1 ${cashFilterSql}
-      `);
-      totalCashIn = Number(txnRes[0]?.values?.[0]?.[0] || 0);
-      totalCashOut = Number(txnRes[0]?.values?.[0]?.[1] || 0);
-
-      const adjTable = tables.find(t => t.toLowerCase() === 'kb_cash_adjustments');
-      if (adjTable) {
+      // Also check kb_bank_adjustments for Bank <-> Cash transfers if table exists
+      let bankToCashNet = 0;
+      const bAdjTable = tables.find(t => t.toLowerCase() === 'kb_bank_adjustments');
+      if (bAdjTable) {
         try {
-          const adjRes = vyaparSqlDb.exec(`
-            SELECT
-              SUM(CASE WHEN adj_type IN (1, 'add', 'ADD') THEN COALESCE(adj_amount, 0) ELSE 0 END) AS add_amt,
-              SUM(CASE WHEN adj_type NOT IN (1, 'add', 'ADD') THEN COALESCE(adj_amount, 0) ELSE 0 END) AS red_amt
-            FROM ${adjTable}
-          `);
-          cashAdjustAdd = Number(adjRes[0]?.values?.[0]?.[0] || 0);
-          cashAdjustReduce = Number(adjRes[0]?.values?.[0]?.[1] || 0);
+          const baColsRes = vyaparSqlDb.exec(`PRAGMA table_info(${bAdjTable})`);
+          const baCols = (baColsRes[0]?.values || []).map(r => String(r[1] || '').toLowerCase());
+          const btCol = baCols.find(c => c.includes('type'));
+          const bmCol = baCols.find(c => c.includes('amount'));
+          if (btCol && bmCol) {
+            const baRes = vyaparSqlDb.exec(`SELECT ${btCol}, SUM(COALESCE(${bmCol}, 0)) FROM ${bAdjTable} GROUP BY ${btCol}`);
+            (baRes[0]?.values || []).forEach(r => {
+              const t = String(r[0] || '').toLowerCase();
+              const amt = Number(r[1] || 0);
+              if (t.includes('withdraw')) bankToCashNet += amt;
+              else if (t.includes('deposit')) bankToCashNet -= amt;
+            });
+          }
         } catch (_) {}
       }
 
-      const netCashInHand = (totalCashIn - totalCashOut) + (cashAdjustAdd - cashAdjustReduce);
+      // Build txn_type diagnostic breakdown so user can verify against Vyapar Business Dashboard
+      let typeBreakdown = [];
+      try {
+        const bdRes = vyaparSqlDb.exec(`
+          SELECT txn_type, COUNT(*) AS cnt, SUM(${cashCol}) AS sum_cash
+          FROM ${txnTable}
+          WHERE 1=1 ${cashFilterSql}
+          GROUP BY txn_type
+          ORDER BY txn_type ASC
+        `);
+        typeBreakdown = (bdRes[0]?.values || []).map(r => ({
+          type: r[0],
+          count: Number(r[1] || 0),
+          sumCash: Number(r[2] || 0)
+        }));
+      } catch (_) {}
+
+      const netCashInHand = (totalCashIn - totalCashOut) + (cashAdjustAdd - cashAdjustReduce) + bankToCashNet;
       return {
         totalCashIn,
         totalCashOut,
         cashAdjustAdd,
         cashAdjustReduce,
+        bankToCashNet,
         netCashInHand,
-        cashFilterNote
+        cashFilterNote,
+        bankAccounts,
+        typeBreakdown
       };
     }
 
@@ -4388,6 +4485,15 @@
               Save as System Cash on Hand
             </button>
           </div>
+          ${b.bankToCashNet !== 0 ? `<p class="text-[11px] text-slate-300">Bank ↔ Cash transfers included: <strong>${b.bankToCashNet > 0 ? '+' : ''}${formatPHP(b.bankToCashNet)}</strong></p>` : ''}
+          ${b.typeBreakdown && b.typeBreakdown.length > 0 ? `
+            <details class="bg-white/5 rounded-xl border border-white/10 p-3 text-xs">
+              <summary class="cursor-pointer font-bold text-slate-300 hover:text-white">Show Vyapar txn_type breakdown (${b.typeBreakdown.length} types)</summary>
+              <div class="mt-2 grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px]">
+                ${b.typeBreakdown.map(t => `<div class="bg-slate-800/80 rounded-lg px-2.5 py-1.5 flex justify-between"><span>Type ${escapeHtml(t.type)} (${t.count})</span><span class="font-bold text-emerald-300">${formatPHP(t.sumCash)}</span></div>`).join('')}
+              </div>
+            </details>
+          ` : ''}
         </div>
       `;
     }
