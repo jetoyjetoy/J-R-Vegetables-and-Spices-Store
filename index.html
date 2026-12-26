@@ -103,6 +103,82 @@
       return Number(n.toFixed(decimals)).toLocaleString('en-PH', { maximumFractionDigits: decimals });
     }
 
+    function findInventoryItemByName(rawName) {
+      const target = normalizeStockItemName(rawName).toLowerCase();
+      if (!Array.isArray(db.inventory)) db.inventory = [];
+      return db.inventory.find(it => normalizeStockItemName(it.name).toLowerCase() === target) || null;
+    }
+
+    function applyStockMovementToInventory(rec, reverse = false) {
+      if (!rec || !rec.item) return;
+      if (!Array.isArray(db.inventory)) db.inventory = [];
+      const itemName = normalizeStockItemName(rec.item);
+      const qtyKg = Number(rec.kg || 0);
+      if (qtyKg === 0) return;
+
+      const sign = rec.type === 'IN' ? 1 : -1;
+      const delta = qtyKg * sign * (reverse ? -1 : 1);
+      const nowIso = new Date().toISOString();
+
+      let invItem = findInventoryItemByName(itemName);
+      if (!invItem) {
+        if (reverse) return;
+        invItem = {
+          id: uid('INV'),
+          name: itemName,
+          unit: 'kg',
+          stockQty: 0,
+          lowStockAt: 30,
+          purchasePrice: 0,
+          salePrice: 0,
+          category: itemName.toLowerCase().includes('lasona') ? 'Spices' : 'Onions',
+          source: 'stock',
+          updatedAt: nowIso
+        };
+        db.inventory.push(invItem);
+      }
+
+      invItem.stockQty = Number((Number(invItem.stockQty || 0) + delta).toFixed(2));
+      invItem.updatedAt = nowIso;
+    }
+
+    function syncAllStockMovementsToInventory() {
+      const summary = getStockSummary();
+      if (!Array.isArray(db.inventory)) db.inventory = [];
+      const nowIso = new Date().toISOString();
+      let updated = 0, added = 0;
+
+      summary.forEach(s => {
+        const hasActivity = s.inKg > 0 || s.outKg > 0 || s.lossKg > 0;
+        if (!hasActivity) return;
+        let invItem = findInventoryItemByName(s.item);
+        if (invItem) {
+          invItem.stockQty = Number(s.remainingKg.toFixed(2));
+          invItem.updatedAt = nowIso;
+          updated++;
+        } else {
+          db.inventory.push({
+            id: uid('INV'),
+            name: s.item,
+            unit: 'kg',
+            stockQty: Number(s.remainingKg.toFixed(2)),
+            lowStockAt: 30,
+            purchasePrice: 0,
+            salePrice: 0,
+            category: s.item.toLowerCase().includes('lasona') ? 'Spices' : 'Onions',
+            source: 'stock',
+            updatedAt: nowIso
+          });
+          added++;
+        }
+      });
+
+      addLog('Inventory', 'SYNC_STOCK', `Aligned Inventory with Stock Movements (${updated} updated, ${added} added).`, true);
+      saveDB();
+      showToast(`Inventory synced with Stock Movements (${updated} updated, ${added} added)!`, 'success');
+      renderActiveTab();
+    }
+
     function openConfirmModal(title, message, onConfirm, confirmLabel = 'Delete') {
       pendingConfirmAction = onConfirm;
       openModal(`
@@ -463,9 +539,9 @@
       ];
 
       const inventory = [
-        { id: 'INV-1', name: 'Luzon De Uno', unit: 'kg', stockQty: 336, lowStockAt: 50, purchasePrice: 72, salePrice: 95, category: 'Onions', source: 'manual', updatedAt: new Date().toISOString() },
-        { id: 'INV-2', name: 'Luzon Medium', unit: 'kg', stockQty: 420, lowStockAt: 50, purchasePrice: 68, salePrice: 90, category: 'Onions', source: 'manual', updatedAt: new Date().toISOString() },
-        { id: 'INV-3', name: 'Lasona', unit: 'kg', stockQty: 250, lowStockAt: 30, purchasePrice: 85, salePrice: 115, category: 'Spices', source: 'manual', updatedAt: new Date().toISOString() }
+        { id: 'INV-1', name: 'Luzon De Uno', unit: 'kg', stockQty: 336, lowStockAt: 50, purchasePrice: 72, salePrice: 95, category: 'Onions', source: 'stock', updatedAt: new Date().toISOString() },
+        { id: 'INV-2', name: 'Luzon Medium', unit: 'kg', stockQty: 420, lowStockAt: 50, purchasePrice: 68, salePrice: 90, category: 'Onions', source: 'stock', updatedAt: new Date().toISOString() },
+        { id: 'INV-3', name: 'Lasona', unit: 'kg', stockQty: 250, lowStockAt: 30, purchasePrice: 85, salePrice: 115, category: 'Spices', source: 'stock', updatedAt: new Date().toISOString() }
       ];
 
       const cashAudits = [
@@ -1895,6 +1971,12 @@
         const isLow = qty <= Number(it.lowStockAt || 0);
         const cost = Number(it.purchasePrice || 0);
         const val = Math.max(0, qty) * cost;
+        const srcBadge = it.source === 'vyapar'
+          ? 'bg-blue-100 text-blue-700'
+          : it.source === 'stock'
+            ? 'bg-emerald-100 text-emerald-700'
+            : 'bg-slate-100 text-slate-600';
+        const srcLabel = it.source === 'vyapar' ? 'VYAPAR' : it.source === 'stock' ? 'STOCK SYNC' : 'MANUAL';
         return `
           <tr>
             <td class="px-4 py-3 font-bold text-slate-900">
@@ -1906,7 +1988,7 @@
             <td class="px-3 py-3 text-right text-slate-700">${formatPHP(cost)}</td>
             <td class="px-3 py-3 text-right font-semibold text-slate-900">${formatPHP(it.salePrice || 0)}</td>
             <td class="px-3 py-3 text-right font-bold text-slate-800">${formatPHP(val)}</td>
-            <td class="px-3 py-3 text-center"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${it.source === 'vyapar' ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-600'}">${it.source === 'vyapar' ? 'VYAPAR' : 'MANUAL'}</span></td>
+            <td class="px-3 py-3 text-center"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${srcBadge}">${srcLabel}</span></td>
             <td class="px-4 py-3 text-right whitespace-nowrap">
               <button onclick="openInventoryModal('${it.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button>
               <button onclick="deleteInventoryItem('${it.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
@@ -1944,9 +2026,12 @@
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 class="text-2xl font-extrabold text-slate-900">Inventory</h2>
-              <p class="text-sm text-slate-500">Live item list &amp; stock levels — sync directly from your Vyapar <strong>.vyp</strong> / <strong>.vyb</strong> backup.</p>
+              <p class="text-sm text-slate-500">Live item list &amp; stock levels — auto-synced with <strong>Stock Movements</strong> &amp; Vyapar <strong>.vyp/.vyb</strong> backups.</p>
             </div>
             <div class="flex flex-wrap gap-2">
+              <button onclick="syncAllStockMovementsToInventory()" class="px-4 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                <i data-lucide="refresh-cw" class="w-4 h-4"></i> Sync from Stock Movements
+              </button>
               <button onclick="openVyaparDbModal('inventory')" class="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
                 <i data-lucide="database" class="w-4 h-4"></i> Sync Inventory (.vyp / .vyb)
               </button>
@@ -2003,6 +2088,7 @@
     function openInventoryModal(editId = null) {
       const existing = editId ? (db.inventory || []).find(i => String(i.id) === String(editId)) : null;
       openModal(`
+        <datalist id="inv-item-presets">${DEFAULT_ITEMS.map(it => `<option value="${it}"></option>`).join('')}</datalist>
         <div class="p-6 space-y-4">
           <div class="flex items-center justify-between border-b border-slate-100 pb-3">
             <h3 class="text-lg font-extrabold">${existing ? 'Edit Inventory Item' : 'Add Inventory Item'}</h3>
@@ -2010,7 +2096,7 @@
           </div>
           <form id="inv-form" class="space-y-4">
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div><label class="text-xs font-bold text-slate-600">Item Name</label><input id="inv-name" type="text" required value="${existing ? escapeHtml(existing.name) : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" /></div>
+              <div><label class="text-xs font-bold text-slate-600">Item Name</label><input id="inv-name" type="text" list="inv-item-presets" required value="${existing ? escapeHtml(existing.name) : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" /></div>
               <div><label class="text-xs font-bold text-slate-600">Category</label><input id="inv-cat" type="text" value="${existing ? escapeHtml(existing.category || 'General') : 'Onions'}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
             </div>
             <div class="grid grid-cols-3 gap-3">
@@ -2034,7 +2120,7 @@
         e.preventDefault();
         const rec = {
           id: existing ? existing.id : uid('INV'),
-          name: document.getElementById('inv-name').value.trim(),
+          name: normalizeStockItemName(document.getElementById('inv-name').value),
           category: document.getElementById('inv-cat').value.trim() || 'General',
           stockQty: Number(document.getElementById('inv-qty').value || 0),
           unit: document.getElementById('inv-unit').value.trim() || 'pcs',
@@ -3386,64 +3472,58 @@
     }
 
     function deleteShipment(id) {
-      const target = db.shipments.find(s => s.id === id);
-      if (!target) return;
-      openConfirmModal(
-        'Delete Shipment?',
-        `Delete shipment ${target.ref || target.id} (${target.date})?`,
-        () => {
-          recordDeletedId('shipments', id);
-          db.shipments = db.shipments.filter(s => s.id !== id);
-          addLog('Shipments', 'DELETE', `Deleted shipment: ${target.ref || target.id} (${target.date})`, true);
-          showToast('Shipment deleted.', 'info');
-          renderActiveTab();
-        }
-      );
+      openConfirmModal('Delete Shipment?', 'This shipment record will be permanently deleted.', () => {
+        recordDeletedId('shipments', id);
+        db.shipments = db.shipments.filter(s => s.id !== id);
+        addLog('Shipments', 'DELETE', `Deleted shipment ${id}`, true);
+        showToast('Shipment deleted.', 'info');
+        renderActiveTab();
+      });
     }
 
     function renderStockTab(container) {
       const summary = getStockSummary();
-      const totalLossBags = Number(summary.reduce((s, x) => s + x.lossBags, 0).toFixed(2));
-      const totalLossKg = Number(summary.reduce((s, x) => s + x.lossKg, 0).toFixed(1));
+      const totalInKg = summary.reduce((s, x) => s + x.inKg, 0);
+      const totalOutKg = summary.reduce((s, x) => s + x.outKg, 0);
+      const totalLossKg = summary.reduce((s, x) => s + x.lossKg, 0);
+      const totalRemKg = summary.reduce((s, x) => s + x.remainingKg, 0);
+
       container.innerHTML = `
         <div class="space-y-6">
           <div class="flex flex-wrap items-center justify-between gap-3">
-            <div><h2 class="text-2xl font-extrabold text-slate-900">Stock Movements</h2><p class="text-sm text-slate-500">Live stock connected to shipments (Stock In, Stock Out, and Shrinkage/Rebag Loss).</p></div>
+            <div><h2 class="text-2xl font-extrabold text-slate-900">Stock Movements</h2><p class="text-sm text-slate-500">Auto-synced with <strong>Inventory</strong> — every IN, OUT, or LOSS updates Inventory live.</p></div>
             <div class="flex flex-wrap gap-2">
-              <button onclick="openVyaparDbModal('stock')" class="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
-                <i data-lucide="database" class="w-4 h-4"></i> Import Vyapar Stock Out
-              </button>
-              <button onclick="openStockModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
-                <i data-lucide="plus" class="w-4 h-4"></i> Record Movement
-              </button>
+              <button onclick="syncAllStockMovementsToInventory()" class="px-4 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm"><i data-lucide="refresh-cw" class="w-4 h-4"></i> Sync to Inventory</button>
+              <button onclick="openVyaparDbModal('stock')" class="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm"><i data-lucide="database" class="w-4 h-4"></i> Sync Vyapar Stock Out (.vyb/.vyp)</button>
+              <button onclick="openStockModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm"><i data-lucide="plus" class="w-4 h-4"></i> Record Movement</button>
             </div>
           </div>
+
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-emerald-700">Total Stock IN</p><p class="text-xl font-black text-emerald-800 mt-1">${formatQty(totalInKg, 1)} kg</p></div>
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-rose-600">Total Stock OUT</p><p class="text-xl font-black text-rose-700 mt-1">${formatQty(totalOutKg, 1)} kg</p></div>
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-amber-600">Total Loss / Spoilage</p><p class="text-xl font-black text-amber-700 mt-1">${formatQty(totalLossKg, 1)} kg</p></div>
+            <div class="bg-emerald-900 text-white rounded-2xl p-4 shadow-md"><p class="text-[11px] font-bold uppercase text-emerald-300">Net Remaining</p><p class="text-xl font-black mt-1">${formatQty(totalRemKg, 1)} kg</p></div>
+          </div>
+
           <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             ${summary.map(s => `
-              <div class="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-sm min-w-0 overflow-hidden">
-                <p class="text-xs font-bold text-slate-700 truncate" title="${escapeHtml(s.item)}">${escapeHtml(s.item)}</p>
-                <p class="text-lg font-black ${s.remainingBags < 0 ? 'text-rose-600' : 'text-emerald-700'} mt-1 leading-tight truncate">
-                  ${formatQty(s.remainingBags, 2)} <span class="text-[11px] font-normal text-slate-400">bags</span>
-                </p>
-                <p class="text-[11px] text-slate-500 truncate mt-0.5">${formatQty(s.remainingKg, 1)} kg left</p>
-                ${s.lossBags > 0 || s.lossKg > 0 ? `<p class="text-[10px] font-bold text-amber-700 mt-0.5 truncate">Loss: ${formatQty(s.lossBags, 2)} bg / ${formatQty(s.lossKg, 1)} kg</p>` : ''}
+              <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                <p class="text-xs font-bold text-slate-600 truncate">${escapeHtml(s.item)}</p>
+                <p class="text-2xl font-black ${s.remainingBags < 0 ? 'text-red-600' : 'text-emerald-700'} mt-1">${formatQty(s.remainingBags, 2)} <span class="text-xs font-semibold text-slate-400">bags</span></p>
+                <p class="text-[11px] text-slate-500 mt-0.5">${formatQty(s.remainingKg, 1)} kg left</p>
+                <p class="text-[10px] text-amber-600 font-semibold mt-0.5">Loss: ${formatQty(s.lossBags, 2)} (${formatQty(s.lossKg, 1)} kg)</p>
               </div>
             `).join('')}
-          </div>
-          <div class="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span class="font-bold text-amber-950">Total Shrinkage / Rebag Loss Recorded: <strong>${formatQty(totalLossBags, 2)} bags</strong> (${formatQty(totalLossKg, 1)} kg)</span>
-            <span class="text-amber-800">Use <strong>Loss / Rebag</strong> to separate moisture/handling loss from sales.</span>
           </div>
           <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             <div class="overflow-x-auto">
               <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100"><tr><th class="text-left px-4 py-3">Date</th><th class="text-left px-4 py-3">Type</th><th class="text-left px-4 py-3">Item</th><th class="text-right px-4 py-3">Bags</th><th class="text-right px-4 py-3">Total kg</th><th class="text-left px-4 py-3">Linked Shipment</th><th class="text-left px-4 py-3">Notes</th><th class="text-right px-4 py-3">Action</th></tr></thead>
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100"><tr><th class="text-left px-4 py-3">Date</th><th class="text-left px-4 py-3">Type</th><th class="text-left px-4 py-3">Item</th><th class="text-right px-4 py-3">Bags</th><th class="text-right px-4 py-3">Total kg</th><th class="text-left px-4 py-3">Notes</th><th class="text-right px-4 py-3">Actions</th></tr></thead>
                 <tbody class="divide-y divide-slate-100">
-                  ${db.stockMovements.length === 0 ? `<tr><td colspan="8" class="px-4 py-8 text-center text-slate-400">No movements yet.</td></tr>` : db.stockMovements.map(m => {
-                    const sh = db.shipments.find(s => s.id === m.shipmentId);
-                    const badge = m.type === 'IN' ? 'bg-emerald-100 text-emerald-800' : m.type === 'LOSS' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700';
-                    const lbl = m.type === 'IN' ? 'STOCK IN' : m.type === 'LOSS' ? 'LOSS / REBAG' : 'STOCK OUT';
-                    return `<tr><td class="px-4 py-3 whitespace-nowrap">${escapeHtml(m.date)}</td><td class="px-4 py-3"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${badge}">${lbl}</span></td><td class="px-4 py-3 font-semibold">${escapeHtml(m.item)}</td><td class="px-4 py-3 text-right font-bold">${formatQty(m.bags, 2)}</td><td class="px-4 py-3 text-right">${formatQty(m.kg, 1)} kg</td><td class="px-4 py-3 text-xs text-slate-600">${sh ? escapeHtml(sh.ref || sh.id) : '<span class="text-slate-300">-</span>'}</td><td class="px-4 py-3 text-xs text-slate-500">${escapeHtml(m.notes || '-')}</td><td class="px-4 py-3 text-right whitespace-nowrap"><button onclick="openStockModal('${m.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button><button onclick="deleteStock('${m.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td></tr>`;
+                  ${db.stockMovements.length === 0 ? '<tr><td colspan="7" class="px-4 py-8 text-center text-slate-400 text-xs">No stock movements recorded yet.</td></tr>' : db.stockMovements.map(m => {
+                    const badgeCls = m.type === 'IN' ? 'bg-emerald-100 text-emerald-800' : m.type === 'LOSS' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700';
+                    return `<tr><td class="px-4 py-3 whitespace-nowrap">${escapeHtml(m.date)}</td><td class="px-4 py-3"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${badgeCls}">${escapeHtml(m.type)}</span></td><td class="px-4 py-3 font-semibold">${escapeHtml(normalizeStockItemName(m.item))}</td><td class="px-4 py-3 text-right font-bold">${formatQty(m.bags, 2)}</td><td class="px-4 py-3 text-right">${formatQty(m.kg, 1)} kg</td><td class="px-4 py-3 text-xs text-slate-500 max-w-xs truncate">${escapeHtml(m.notes || '-')}</td><td class="px-4 py-3 text-right whitespace-nowrap"><button onclick="openStockModal('${m.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button><button onclick="deleteStockMovement('${m.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td></tr>`;
                   }).join('')}
                 </tbody>
               </table>
@@ -3456,337 +3536,151 @@
     function openStockModal(editId = null) {
       const existing = editId ? db.stockMovements.find(m => m.id === editId) : null;
       openModal(`
-        <datalist id="stk-item-presets">${DEFAULT_ITEMS.map(it => `<option value="${it}"></option>`).join('')}</datalist>
         <div class="p-6 space-y-4">
           <div class="flex items-center justify-between border-b border-slate-100 pb-3"><h3 class="text-lg font-extrabold">${existing ? 'Edit Stock Movement' : 'Record Stock Movement'}</h3><button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button></div>
           <form id="stk-form" class="space-y-4">
             <div class="grid grid-cols-2 gap-3">
               <div><label class="text-xs font-bold text-slate-600">Date</label><input id="stk-date" type="date" required value="${existing ? existing.date : todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-              <div><label class="text-xs font-bold text-slate-600">Type</label><select id="stk-type" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"><option value="IN" ${existing?.type === 'IN' ? 'selected' : ''}>Stock In (Arrival)</option><option value="OUT" ${existing?.type === 'OUT' ? 'selected' : ''}>Stock Out (Sale / Dispatch)</option><option value="LOSS" ${existing?.type === 'LOSS' ? 'selected' : ''}>Shrinkage / Rebag Loss</option></select></div>
+              <div><label class="text-xs font-bold text-slate-600">Type</label><select id="stk-type" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"><option value="IN" ${existing?.type === 'IN' ? 'selected' : ''}>Stock IN</option><option value="OUT" ${existing?.type === 'OUT' ? 'selected' : ''}>Stock OUT</option><option value="LOSS" ${existing?.type === 'LOSS' ? 'selected' : ''}>Loss / Spoilage</option></select></div>
             </div>
-            <div><label class="text-xs font-bold text-slate-600">Link to Shipment (Optional)</label><select id="stk-shp" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"><option value="">-- Manual / No Shipment --</option>${db.shipments.map(s => `<option value="${s.id}" ${existing?.shipmentId === s.id ? 'selected' : ''}>${escapeHtml(getShipmentLabel(s))}</option>`).join('')}</select></div>
-            <div class="grid grid-cols-3 gap-3">
-              <div><label class="text-xs font-bold text-slate-600">Item</label><input id="stk-item" type="text" list="stk-item-presets" required value="${existing ? escapeHtml(existing.item) : 'Luzon De Uno'}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold" /></div>
-              <div><label class="text-xs font-bold text-slate-600">Bags</label><input id="stk-bags" type="number" min="0" step="0.01" required value="${existing ? existing.bags : 0}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-              <div><label class="text-xs font-bold text-slate-600">Total kg</label><input id="stk-kg" type="number" min="0" step="0.1" required value="${existing ? existing.kg : 0}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+            <div><label class="text-xs font-bold text-slate-600">Item Name</label><input id="stk-item" type="text" list="stk-item-presets" required value="${existing ? escapeHtml(normalizeStockItemName(existing.item)) : 'Luzon De Uno'}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /><datalist id="stk-item-presets">${DEFAULT_ITEMS.map(it => `<option value="${it}"></option>`).join('')}</datalist></div>
+            <div><label class="text-xs font-bold text-slate-600">Linked Shipment</label><select id="stk-shp" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"><option value="">-- None / Manual --</option>${db.shipments.map(s => `<option value="${s.id}" ${existing?.shipmentId === s.id ? 'selected' : ''}>${escapeHtml(getShipmentLabel(s))}</option>`).join('')}</select></div>
+            <div class="grid grid-cols-2 gap-3">
+              <div><label class="text-xs font-bold text-slate-600">Bags</label><input id="stk-bags" type="number" min="0" step="0.01" required value="${existing ? existing.bags : 1}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+              <div><label class="text-xs font-bold text-slate-600">Total kg</label><input id="stk-kg" type="number" min="0" step="0.01" required value="${existing ? existing.kg : 28}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
             </div>
             <div><label class="text-xs font-bold text-slate-600">Notes</label><input id="stk-notes" type="text" value="${existing ? escapeHtml(existing.notes || '') : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-            <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save</button></div>
+            <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save &amp; Sync Inventory</button></div>
           </form>
         </div>
-      `, 'max-w-lg');
+      `);
       document.getElementById('stk-form').addEventListener('submit', (e) => {
         e.preventDefault();
         const rec = {
           id: existing ? existing.id : uid('STK'),
           date: document.getElementById('stk-date').value,
           type: document.getElementById('stk-type').value,
-          shipmentId: document.getElementById('stk-shp').value || null,
           item: normalizeStockItemName(document.getElementById('stk-item').value),
+          shipmentId: document.getElementById('stk-shp').value || null,
           bags: Number(document.getElementById('stk-bags').value || 0),
           kg: Number(document.getElementById('stk-kg').value || 0),
           notes: document.getElementById('stk-notes').value.trim()
         };
-        if (existing) { const idx = db.stockMovements.findIndex(m => m.id === existing.id); db.stockMovements[idx] = rec; addLog('Stock', 'EDIT', `Updated ${rec.type} ${rec.item}`); }
-        else { db.stockMovements.unshift(rec); addLog('Stock', rec.type, `${rec.type} ${rec.bags} bags (${rec.kg} kg) ${rec.item}`); }
-        saveDB(); closeModal(); showToast('Stock movement saved!', 'success'); renderActiveTab();
+        if (existing) {
+          applyStockMovementToInventory(existing, true);
+          const i = db.stockMovements.findIndex(m => m.id === existing.id);
+          db.stockMovements[i] = rec;
+          applyStockMovementToInventory(rec, false);
+          addLog('Stock', 'EDIT', `Updated ${rec.type} ${rec.item}: ${rec.bags} bags (${rec.kg} kg) [Synced Inventory]`);
+        } else {
+          db.stockMovements.unshift(rec);
+          applyStockMovementToInventory(rec, false);
+          addLog('Stock', rec.type, `${rec.item}: ${rec.bags} bags (${rec.kg} kg) [Synced Inventory]`);
+        }
+        saveDB(); closeModal(); showToast('Stock movement saved & Inventory updated!', 'success'); renderActiveTab();
       });
     }
 
-    function deleteStock(id) {
+    function deleteStockMovement(id) {
       const target = db.stockMovements.find(m => m.id === id);
-      openConfirmModal(
-        'Delete Stock Movement?',
-        `Delete ${target ? `${target.type} ${target.item} (${target.date})` : id}?`,
-        () => {
-          recordDeletedId('stockMovements', id);
-          db.stockMovements = db.stockMovements.filter(m => m.id !== id);
-          addLog('Stock', 'DELETE', `Deleted stock record ${target ? `${target.type} ${target.item} (${target.date})` : id}`, true);
-          showToast('Stock record deleted.', 'info');
-          renderActiveTab();
-        }
-      );
-    }
-
-    function getAuditSummaryRangeDates(range) {
-      const today = todayStr();
-      if (range === 'today') return { start: today, end: today, label: 'Today' };
-      if (range === 'week') return { start: dayMinus(6), end: today, label: 'Last 7 Days' };
-      if (range === 'all') return { start: '0000-01-01', end: '9999-12-31', label: 'All Time' };
-      return { start: firstDayOfMonthStr(), end: today, label: 'This Month' };
+      openConfirmModal('Delete Stock Movement?', 'This stock movement will be permanently deleted and reversed in Inventory.', () => {
+        if (target) applyStockMovementToInventory(target, true);
+        recordDeletedId('stockMovements', id);
+        db.stockMovements = db.stockMovements.filter(m => m.id !== id);
+        addLog('Stock', 'DELETE', `Deleted stock movement ${id}${target ? ` (${target.item} ${target.kg}kg)` : ''} [Reversed Inventory]`, true);
+        showToast('Stock movement deleted & Inventory adjusted.', 'info');
+        renderActiveTab();
+      });
     }
 
     function renderCashTab(container) {
-      const audits = (db.cashAudits || []).slice().sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
-      const latestVariance = audits.length ? Number(audits[0].variance || 0) : 0;
+      const today = todayStr();
+      const monthPrefix = today.slice(0, 7);
+      const sevenAgo = dayMinus(6);
 
-      const rng = getAuditSummaryRangeDates(auditSummaryRange);
-      const inRange = audits.filter(a => (a.date || '') >= rng.start && (a.date || '') <= rng.end);
-      const totalExpectedRange = inRange.reduce((s, a) => s + Number(a.expectedCash || 0), 0);
-      const totalActualRange = inRange.reduce((s, a) => s + Number(a.actualCash || 0) + Number(a.digitalTotal || 0), 0);
-      const totalExpRange = inRange.reduce((s, a) => s + Number(a.expenses || 0), 0);
-      const netVarRange = inRange.reduce((s, a) => s + Number(a.variance || 0), 0);
-      const shortTotal = inRange.filter(a => Number(a.variance || 0) < 0).reduce((s, a) => s + Number(a.variance || 0), 0);
-      const overTotal = inRange.filter(a => Number(a.variance || 0) > 0).reduce((s, a) => s + Number(a.variance || 0), 0);
-      const shortCount = inRange.filter(a => Number(a.variance || 0) < 0).length;
-      const overCount = inRange.filter(a => Number(a.variance || 0) > 0).length;
-      const balCount = inRange.filter(a => Number(a.variance || 0) === 0).length;
+      const allAudits = db.cashAudits || [];
+      const rangeAudits = allAudits.filter(a => {
+        if (auditSummaryRange === 'today') return a.date === today;
+        if (auditSummaryRange === '7d') return a.date >= sevenAgo && a.date <= today;
+        if (auditSummaryRange === 'month') return String(a.date || '').startsWith(monthPrefix);
+        return true;
+      });
+
+      const totalExpected = rangeAudits.reduce((s, a) => s + Number(a.expectedCash || 0), 0);
+      const totalActualBills = rangeAudits.reduce((s, a) => s + Number(a.actualCash || 0), 0);
+      const totalDigital = rangeAudits.reduce((s, a) => s + Number(a.digitalTotal || 0), 0);
+      const totalShort = rangeAudits.filter(a => Number(a.variance || 0) < 0).reduce((s, a) => s + Number(a.variance || 0), 0);
+      const totalOver = rangeAudits.filter(a => Number(a.variance || 0) > 0).reduce((s, a) => s + Number(a.variance || 0), 0);
+      const netVariance = rangeAudits.reduce((s, a) => s + Number(a.variance || 0), 0);
+
+      const shortCount = rangeAudits.filter(a => Number(a.variance || 0) < 0).length;
+      const overCount = rangeAudits.filter(a => Number(a.variance || 0) > 0).length;
+      const balCount = rangeAudits.filter(a => Number(a.variance || 0) === 0).length;
 
       container.innerHTML = `
         <div class="space-y-6">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 class="text-2xl font-extrabold text-slate-900">Cash Audits</h2>
-              <p class="text-sm text-slate-500">All approved <strong>Daybook</strong> remittances automatically sync here with full bills breakdown.</p>
+              <p class="text-sm text-slate-500">Approved Daybook remittances automatically sync here with full Bills &amp; Coins Breakdown.</p>
             </div>
-            <button onclick="openCashModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm"><i data-lucide="plus" class="w-4 h-4"></i> New Audit</button>
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="inline-flex bg-white border border-slate-200 rounded-xl p-1 text-xs font-bold">
+                ${[['today', 'Today'], ['7d', '7 Days'], ['month', 'This Month'], ['all', 'All']].map(([k, lbl]) => `
+                  <button onclick="auditSummaryRange='${k}'; renderActiveTab();" class="px-2.5 py-1 rounded-lg transition ${auditSummaryRange === k ? 'bg-emerald-700 text-white' : 'text-slate-600 hover:bg-slate-100'}">${lbl}</button>
+                `).join('')}
+              </div>
+              <button onclick="openCashAuditModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                <i data-lucide="plus" class="w-4 h-4"></i> New Cash Audit
+              </button>
+            </div>
           </div>
 
-          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 class="font-extrabold text-slate-900 text-sm flex items-center gap-2"><i data-lucide="bar-chart-3" class="w-4 h-4 text-emerald-700"></i> Audit Summary Report (${rng.label})</h3>
-                <p class="text-xs text-slate-500">${inRange.length} audit(s) • Short: <strong>${shortCount}</strong> • Over/Sobra: <strong>${overCount}</strong> • Balanced: <strong>${balCount}</strong></p>
-              </div>
-              <div class="flex flex-wrap gap-1.5">
-                ${[
-                  { k: 'today', l: 'Today' },
-                  { k: 'week', l: '7 Days' },
-                  { k: 'month', l: 'This Month' },
-                  { k: 'all', l: 'All Time' }
-                ].map(b => `<button onclick="auditSummaryRange='${b.k}'; renderActiveTab();" class="px-3 py-1.5 rounded-xl text-xs font-bold ${auditSummaryRange === b.k ? 'bg-emerald-700 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${b.l}</button>`).join('')}
-              </div>
-            </div>
-            <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
-              <div class="bg-slate-50 border border-slate-200 rounded-xl p-3"><p class="text-[10px] font-bold uppercase text-slate-400">Expected Total</p><p class="text-base font-black text-slate-900 mt-0.5">${formatPHP(totalExpectedRange)}</p></div>
-              <div class="bg-slate-50 border border-slate-200 rounded-xl p-3"><p class="text-[10px] font-bold uppercase text-slate-400">Collected (Bills+Dig)</p><p class="text-base font-black text-emerald-700 mt-0.5">${formatPHP(totalActualRange)}</p></div>
-              <div class="bg-rose-50 border border-rose-200 rounded-xl p-3"><p class="text-[10px] font-bold uppercase text-rose-600">Total Short (${shortCount})</p><p class="text-base font-black text-rose-700 mt-0.5">${formatPHP(shortTotal)}</p></div>
-              <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3"><p class="text-[10px] font-bold uppercase text-emerald-700">Total Over (${overCount})</p><p class="text-base font-black text-emerald-800 mt-0.5">+${formatPHP(overTotal)}</p></div>
-              <div class="bg-slate-900 text-white rounded-xl p-3 col-span-2 lg:col-span-1"><p class="text-[10px] font-bold uppercase text-slate-400">Net Variance</p><p class="text-base font-black ${netVarRange < 0 ? 'text-rose-400' : netVarRange > 0 ? 'text-emerald-300' : 'text-sky-300'} mt-0.5">${(netVarRange > 0 ? '+' : '') + formatPHP(netVarRange)}</p><p class="text-[10px] text-slate-400">Exp: ${formatPHP(totalExpRange)}</p></div>
-            </div>
-          </section>
-
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm"><p class="text-xs font-bold uppercase text-slate-400">Total Audits</p><p class="text-2xl font-black text-slate-900 mt-1">${audits.length}</p></div>
-            <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm"><p class="text-xs font-bold uppercase text-slate-400">Daybook-Linked Audits</p><p class="text-2xl font-black text-emerald-700 mt-1">${audits.filter(a => a.source === 'daybook').length}</p></div>
-            <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm"><p class="text-xs font-bold uppercase text-slate-400">Latest Variance</p><p class="text-2xl font-black mt-1 ${latestVariance === 0 ? 'text-emerald-700' : latestVariance < 0 ? 'text-red-600' : 'text-blue-600'}">${formatPHP(latestVariance)}</p></div>
+          <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-slate-400">Expected Total</p><p class="text-lg font-black text-slate-900 mt-1">${formatPHP(totalExpected)}</p></div>
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-slate-400">Actual Bills + Digital</p><p class="text-lg font-black text-emerald-700 mt-1">${formatPHP(totalActualBills + totalDigital)}</p></div>
+            <div class="bg-rose-50 rounded-2xl p-4 border border-rose-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-rose-700">Total Short (${shortCount})</p><p class="text-lg font-black text-rose-700 mt-1">${formatPHP(totalShort)}</p></div>
+            <div class="bg-emerald-50 rounded-2xl p-4 border border-emerald-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-emerald-700">Total Sobra (${overCount})</p><p class="text-lg font-black text-emerald-800 mt-1">+${formatPHP(totalOver)}</p></div>
+            <div class="bg-slate-900 text-white rounded-2xl p-4 shadow-md"><p class="text-[11px] font-bold uppercase text-slate-400">Net Variance (${balCount} Bal)</p><p class="text-lg font-black ${netVariance < 0 ? 'text-rose-400' : netVariance > 0 ? 'text-emerald-300' : 'text-sky-300'} mt-1">${(netVariance > 0 ? '+' : '') + formatPHP(netVariance)}</p></div>
           </div>
+
           <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             <div class="overflow-x-auto">
               <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100"><tr><th class="text-left px-4 py-3">Date / Source</th><th class="text-left px-4 py-3">Staff / Auditor</th><th class="text-right px-4 py-3">Expected</th><th class="text-right px-4 py-3">Actual Bills</th><th class="text-right px-4 py-3">Variance</th><th class="text-left px-4 py-3">Notes</th><th class="text-right px-4 py-3">Actions</th></tr></thead>
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100">
+                  <tr>
+                    <th class="text-left px-4 py-3">Date / Source</th>
+                    <th class="text-left px-4 py-3">Staff / Auditor</th>
+                    <th class="text-right px-4 py-3">Expected</th>
+                    <th class="text-right px-4 py-3">Actual Bills</th>
+                    <th class="text-right px-4 py-3">Variance</th>
+                    <th class="text-right px-4 py-3">Actions</th>
+                  </tr>
+                </thead>
                 <tbody class="divide-y divide-slate-100">
-                  ${audits.length === 0 ? `<tr><td colspan="7" class="px-4 py-8 text-center text-slate-400">No audits yet.</td></tr>` : audits.map(a => {
+                  ${rangeAudits.length === 0 ? '<tr><td colspan="6" class="px-4 py-8 text-center text-slate-400 text-xs">No cash audits in selected period.</td></tr>' : rangeAudits.map(a => {
                     const v = Number(a.variance || 0);
                     const isDbk = a.source === 'daybook' || Boolean(a.daybookId);
-                    return `<tr><td class="px-4 py-3 whitespace-nowrap"><div class="font-bold text-slate-800">${escapeHtml(a.date)}</div><span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${isDbk ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}">${isDbk ? 'DAYBOOK' : 'MANUAL'}</span></td><td class="px-4 py-3"><div class="font-bold text-slate-800">${escapeHtml(a.staffName || a.auditor)}</div><div class="text-[11px] text-slate-400">By: ${escapeHtml(a.auditor || 'Admin')}</div></td><td class="px-4 py-3 text-right">${formatPHP(a.expectedCash)}</td><td class="px-4 py-3 text-right font-semibold">${formatPHP(a.actualCash)}${Number(a.digitalTotal || 0) > 0 ? `<div class="text-[10px] text-slate-500">+${formatPHP(a.digitalTotal)} dig</div>` : ''}</td><td class="px-4 py-3 text-right font-bold ${v === 0 ? 'text-emerald-700' : v < 0 ? 'text-red-600' : 'text-blue-600'}">${v === 0 ? 'BALANCED' : `${(v > 0 ? '+' : '') + formatPHP(v)}`}<div class="text-[10px] uppercase font-bold text-slate-400">${escapeHtml(varianceStatusLabel(v))}</div></td><td class="px-4 py-3 text-xs text-slate-500 max-w-[200px] truncate">${escapeHtml(a.notes || '-')}</td><td class="px-4 py-3 text-right whitespace-nowrap"><button onclick="viewAuditDenomsModal('${a.id}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold mr-1">Bills</button><button onclick="openCashModal('${a.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button><button onclick="deleteCash('${a.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td></tr>`;
-                  }).join('')}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-
-    function openCashModal(editId = null) {
-      const existing = editId ? db.cashAudits.find(a => a.id === editId) : null;
-      openModal(`
-        <div class="p-6 space-y-4">
-          <div class="flex items-center justify-between border-b border-slate-100 pb-3"><h3 class="text-lg font-extrabold">${existing ? 'Edit Cash Audit' : 'New Cash Audit'}</h3><button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button></div>
-          <form id="cash-form" class="space-y-4">
-            <div class="grid grid-cols-2 gap-3">
-              <div><label class="text-xs font-bold text-slate-600">Date</label><input id="c-date" type="date" required value="${existing ? existing.date : todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-              <div><label class="text-xs font-bold text-slate-600">Auditor</label><input id="c-auditor" type="text" required value="${existing ? escapeHtml(existing.auditor) : escapeHtml(currentUser.name)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-            </div>
-            <div><label class="text-xs font-bold text-slate-600">Expected Cash (₱)</label><input id="c-expected" type="number" min="0" step="0.01" required value="${existing ? existing.expectedCash : 0}" oninput="calcDenomPreview()" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold" /></div>
-            <div><label class="text-xs font-bold text-slate-600 mb-1 block">Actual Bill/Coin Denominations</label><div class="grid grid-cols-2 sm:grid-cols-5 gap-2">${DENOMINATIONS.map(d => `<div class="bg-slate-50 p-2 rounded-xl border border-slate-200"><label class="text-[11px] font-bold text-slate-700 block">₱${d}</label><input type="number" min="0" data-denom="${d}" value="${existing?.denominations?.[d] || 0}" oninput="calcDenomPreview()" class="w-full mt-1 px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold" /></div>`).join('')}</div></div>
-            <div class="grid grid-cols-2 gap-3 bg-slate-900 text-white p-4 rounded-xl"><div><p class="text-[10px] text-slate-400 uppercase">Actual Counted</p><p id="c-actual-preview" class="text-lg font-black text-emerald-400">₱0.00</p></div><div><p class="text-[10px] text-slate-400 uppercase">Variance</p><p id="c-var-preview" class="text-lg font-black">₱0.00</p></div></div>
-            <div><label class="text-xs font-bold text-slate-600">Notes</label><input id="c-notes" type="text" value="${existing ? escapeHtml(existing.notes || '') : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-            <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save Audit</button></div>
-          </form>
-        </div>
-      `, 'max-w-xl');
-
-      window.calcDenomPreview = () => {
-        let actual = 0;
-        document.querySelectorAll('[data-denom]').forEach(inp => { actual += Number(inp.dataset.denom) * Number(inp.value || 0); });
-        const expected = Number(document.getElementById('c-expected').value || 0);
-        const variance = actual - expected;
-        document.getElementById('c-actual-preview').textContent = formatPHP(actual);
-        const ve = document.getElementById('c-var-preview');
-        ve.textContent = variance === 0 ? 'BALANCED' : `${variance > 0 ? '+' : ''}${formatPHP(variance)}`;
-        ve.className = `text-lg font-black ${variance === 0 ? 'text-emerald-400' : variance < 0 ? 'text-red-400' : 'text-sky-400'}`;
-      };
-      calcDenomPreview();
-
-      document.getElementById('cash-form').addEventListener('submit', (e) => {
-        e.preventDefault();
-        const denominations = {}; let actualCash = 0;
-        document.querySelectorAll('[data-denom]').forEach(inp => { const d = Number(inp.dataset.denom); const cnt = Number(inp.value || 0); denominations[d] = cnt; actualCash += d * cnt; });
-        const expectedCash = Number(document.getElementById('c-expected').value || 0);
-        const rec = {
-          id: existing ? existing.id : uid('AUD'),
-          daybookId: existing?.daybookId || null,
-          source: existing?.source || 'manual',
-          shift: existing?.shift || 'Closing',
-          staffId: existing?.staffId || null,
-          staffName: existing?.staffName || '',
-          digitalTotal: Number(existing?.digitalTotal || 0),
-          expenses: Number(existing?.expenses || 0),
-          date: document.getElementById('c-date').value,
-          auditor: document.getElementById('c-auditor').value.trim(),
-          expectedCash,
-          actualCash,
-          variance: (actualCash + Number(existing?.digitalTotal || 0) + Number(existing?.expenses || 0)) - expectedCash,
-          notes: document.getElementById('c-notes').value.trim(),
-          denominations,
-          updatedAt: new Date().toISOString()
-        };
-        if (existing) { const idx = db.cashAudits.findIndex(a => a.id === existing.id); db.cashAudits[idx] = rec; addLog('Cash Audit', 'EDIT', `Updated audit ${rec.date} (${formatPHP(rec.actualCash)})`); }
-        else { db.cashAudits.unshift(rec); addLog('Cash Audit', 'ADD', `Cash audit ${rec.date} — Actual: ${formatPHP(actualCash)} | Bills: ${formatDenomSummary(denominations)}`); }
-        saveDB(); closeModal(); showToast('Cash audit saved!', 'success'); renderActiveTab();
-      });
-    }
-
-    function deleteCash(id) {
-      const target = db.cashAudits.find(a => a.id === id);
-      openConfirmModal(
-        'Delete Cash Audit?',
-        `Delete cash audit ${target ? `${target.date} (${formatPHP(target.actualCash)})` : id}?`,
-        () => {
-          recordDeletedId('cashAudits', id);
-          db.cashAudits = db.cashAudits.filter(a => a.id !== id);
-          addLog('Cash Audit', 'DELETE', `Deleted audit ${target ? `${target.date}` : id}`, true);
-          showToast('Audit deleted.', 'info');
-          renderActiveTab();
-        }
-      );
-    }
-
-    function renderStaffTab(container) {
-      const payrollRows = db.staff.map(s => calcStaffPayroll(s, payrollStart, payrollEnd));
-      const grandNet = payrollRows.reduce((sum, r) => sum + r.netPay, 0);
-      const cutoffTime = db.settings?.presentCutoffTime || '08:30';
-      const pendingWd = (db.withdrawalRequests || []).filter(r => r.status === 'Pending').length;
-      const pendingAbs = (db.absentRequests || []).filter(r => r.status === 'Pending').length;
-
-      container.innerHTML = `
-        <div class="space-y-6">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div><h2 class="text-2xl font-extrabold text-slate-900">Staff, Attendance &amp; Payroll</h2><p class="text-sm text-slate-500">Manage staff profiles, Time-In cutoff, requests, off-duty notices, Bonus/Vale, and Payslips.</p></div>
-            <div class="flex flex-wrap gap-2">
-              <button onclick="openOffDutyNoticeModal()" class="px-3.5 py-2 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"><i data-lucide="calendar-off" class="w-4 h-4"></i> Notify Off-Duty</button>
-              <button onclick="openBonusValeModal()" class="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"><i data-lucide="coins" class="w-4 h-4"></i> Add Bonus / Vale</button>
-              <button onclick="openStaffProfileModal()" class="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"><i data-lucide="user-plus" class="w-4 h-4"></i> Add Staff</button>
-            </div>
-          </div>
-
-          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="px-5 py-3.5 bg-indigo-50/70 border-b border-indigo-100 flex flex-wrap items-center justify-between gap-2">
-              <div><h3 class="font-bold text-indigo-950 flex items-center gap-2"><i data-lucide="calendar-off" class="w-4 h-4 text-indigo-700"></i> Off-Duty / No Duty Notices</h3><p class="text-xs text-indigo-700">Staff Time In is automatically locked on these dates.</p></div>
-              <button onclick="openOffDutyNoticeModal()" class="px-3 py-1.5 rounded-lg bg-indigo-700 text-white text-xs font-bold">+ Notify</button>
-            </div>
-            <div class="overflow-x-auto max-h-56 overflow-y-auto">
-              <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Staff</th><th class="text-left px-4 py-2.5">Reason</th><th class="text-center px-4 py-2.5">Seen</th><th class="text-right px-4 py-2.5">Action</th></tr></thead>
-                <tbody class="divide-y divide-slate-100">
-                  ${(db.offDutyNotices || []).length === 0 ? '<tr><td colspan="5" class="px-4 py-5 text-center text-slate-400 text-xs">No off-duty notices posted.</td></tr>' : (db.offDutyNotices || []).map(n => {
-                    const ackIds = Array.isArray(n.acknowledgedBy) ? n.acknowledgedBy : [];
-                    const isAll = n.staffId === 'ALL';
-                    const activeIds = db.staff.filter(s => s.active !== false).map(s => s.id);
-                    const seenCount = isAll ? activeIds.filter(id => ackIds.includes(id)).length : (ackIds.includes(n.staffId) ? 1 : 0);
-                    return `<tr><td class="px-4 py-2.5 font-bold whitespace-nowrap">${escapeHtml(n.date)}</td><td class="px-4 py-2.5 font-semibold">${escapeHtml(n.staffName)}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(n.reason)}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${seenCount > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">${isAll ? `${seenCount}/${activeIds.length} Seen` : (seenCount ? 'Seen' : 'Unseen')}</span></td><td class="px-4 py-2.5 text-right"><button onclick="deleteOffDutyNotice('${n.id}')" class="p-1.5 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td></tr>`;
-                  }).join('')}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="px-5 py-3.5 bg-amber-50/70 border-b border-amber-100 flex flex-wrap items-center justify-between gap-2">
-              <div class="flex items-center gap-2"><i data-lucide="hand-coins" class="w-4 h-4 text-amber-600"></i><h3 class="font-bold text-slate-800">Staff Cash Advance (Vale) Requests</h3>${pendingWd > 0 ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-black bg-amber-400 text-amber-950">${pendingWd} Pending</span>` : ''}</div>
-            </div>
-            <div class="overflow-x-auto max-h-60 overflow-y-auto">
-              <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Staff</th><th class="text-right px-4 py-2.5">Amount</th><th class="text-left px-4 py-2.5">Note</th><th class="text-center px-4 py-2.5">Status</th><th class="text-right px-4 py-2.5">Actions</th></tr></thead>
-                <tbody class="divide-y divide-slate-100">
-                  ${(db.withdrawalRequests || []).length === 0 ? '<tr><td colspan="6" class="px-4 py-6 text-center text-slate-400 text-xs">No cash advance requests yet.</td></tr>' : (db.withdrawalRequests || []).map(r => {
-                    const cls = r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800';
-                    return `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(r.date)}</td><td class="px-4 py-2.5 font-bold">${escapeHtml(r.staffName)}</td><td class="px-4 py-2.5 text-right font-black text-amber-700">${formatPHP(r.amount)}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(r.note || '-')}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${cls}">${escapeHtml(r.status || 'Pending')}</span></td><td class="px-4 py-2.5 text-right whitespace-nowrap">${r.status === 'Pending' ? `<button onclick="approveWithdrawalRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold mr-1">Approve</button><button onclick="rejectWithdrawalRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-bold mr-1">Reject</button>` : ''}<button onclick="deleteWithdrawalRequest('${r.id}')" class="p-1.5 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td></tr>`;
-                  }).join('')}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="px-5 py-3.5 bg-rose-50/70 border-b border-rose-100 flex flex-wrap items-center justify-between gap-2">
-              <div class="flex items-center gap-2"><i data-lucide="calendar-x" class="w-4 h-4 text-rose-600"></i><h3 class="font-bold text-slate-800">Staff Absent / Leave Requests</h3>${pendingAbs > 0 ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-black bg-rose-500 text-white">${pendingAbs} Pending</span>` : ''}</div>
-            </div>
-            <div class="overflow-x-auto max-h-60 overflow-y-auto">
-              <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Staff</th><th class="text-left px-4 py-2.5">Reason</th><th class="text-center px-4 py-2.5">Status</th><th class="text-right px-4 py-2.5">Actions</th></tr></thead>
-                <tbody class="divide-y divide-slate-100">
-                  ${(db.absentRequests || []).length === 0 ? '<tr><td colspan="5" class="px-4 py-6 text-center text-slate-400 text-xs">No absent/leave requests yet.</td></tr>' : (db.absentRequests || []).map(r => {
-                    const cls = r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800';
-                    return `<tr><td class="px-4 py-2.5 font-bold whitespace-nowrap">${escapeHtml(r.date)}</td><td class="px-4 py-2.5 font-bold">${escapeHtml(r.staffName)}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(r.reason)}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${cls}">${escapeHtml(r.status || 'Pending')}</span></td><td class="px-4 py-2.5 text-right whitespace-nowrap">${r.status === 'Pending' ? `<button onclick="approveAbsentRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold mr-1">Approve</button><button onclick="rejectAbsentRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-bold mr-1">Reject</button>` : ''}<button onclick="deleteAbsentRequest('${r.id}')" class="p-1.5 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td></tr>`;
-                  }).join('')}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-              <div><h3 class="font-bold text-slate-800">Daily Attendance (${attendanceDate})</h3><p class="text-xs text-slate-500">Time In on/before <strong>${formatTime12Hr(cutoffTime)}</strong> = <strong>Present</strong>; after = <strong>Half Day</strong>.</p></div>
-              <div class="flex flex-wrap items-center gap-2">
-                <label class="text-xs font-bold text-slate-600 flex items-center gap-1.5 bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-200"><span>Cutoff:</span><input type="time" value="${escapeHtml(cutoffTime)}" onchange="updatePresentCutoff(this.value)" class="text-xs font-bold bg-transparent outline-none" /></label>
-                <input type="date" value="${attendanceDate}" onchange="attendanceDate=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 text-sm font-semibold" />
-              </div>
-            </div>
-            <div class="divide-y divide-slate-100">
-              ${db.staff.map(s => {
-                const entry = getAttendanceEntry(attendanceDate, s.id);
-                const offDuty = getActiveOffDutyNoticeForDate(s.id, attendanceDate);
-                return `
-                  <div class="px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-                    <div><p class="font-bold text-slate-800 text-sm">${escapeHtml(s.name)} ${offDuty ? '<span class="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800">No Duty</span>' : ''}</p><p class="text-xs text-slate-400">Rate: ${formatPHP(s.rate)}/day</p></div>
-                    <div class="flex flex-wrap items-center gap-2">
-                      <label class="text-[11px] font-bold text-slate-500 flex items-center gap-1 bg-slate-50 px-2 py-1 rounded-lg border border-slate-200"><span>In:</span><input type="time" value="${escapeHtml(entry.timeIn || '')}" onchange="adminSetAttendanceTimeIn('${s.id}', this.value)" class="text-xs font-mono font-bold bg-transparent outline-none" /></label>
-                      <div class="flex gap-1.5">${['Present', 'Half Day', 'Absent'].map(st => `<button onclick="adminSetAttendance('${s.id}', '${st}')" class="px-3 py-1.5 rounded-xl text-xs font-bold border transition ${entry.status === st ? (st === 'Present' ? 'bg-emerald-600 text-white border-emerald-700' : st === 'Half Day' ? 'bg-amber-500 text-white border-amber-600' : 'bg-red-600 text-white border-red-700') : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'}">${st}</button>`).join('')}</div>
-                    </div>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          </section>
-
-          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-              <div><h3 class="font-bold text-slate-800">Payroll Summary</h3><p class="text-xs text-slate-500">Total Net Payroll: <strong class="text-emerald-700">${formatPHP(grandNet)}</strong></p></div>
-              <div class="flex items-center gap-2"><input type="date" value="${payrollStart}" onchange="payrollStart=this.value; renderActiveTab();" class="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold" /><span class="text-xs text-slate-400">to</span><input type="date" value="${payrollEnd}" onchange="payrollEnd=this.value; renderActiveTab();" class="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold" /></div>
-            </div>
-            <div class="overflow-x-auto">
-              <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100"><tr><th class="text-left px-4 py-3">Staff</th><th class="text-right px-3 py-3">Rate</th><th class="text-center px-3 py-3">Present / Half</th><th class="text-right px-3 py-3">Gross</th><th class="text-right px-3 py-3">Bonus</th><th class="text-right px-3 py-3">Vale</th><th class="text-right px-3 py-3 bg-emerald-50">Net Pay</th><th class="text-right px-4 py-3">Actions</th></tr></thead>
-                <tbody class="divide-y divide-slate-100">
-                  ${payrollRows.map(r => {
-                    const userAcc = db.users.find(u => u.staffId === r.staff.id);
-                    const passId = `stf-pass-${r.staff.id}`;
                     return `
                       <tr>
-                        <td class="px-4 py-3 font-bold">${escapeHtml(r.staff.name)}${userAcc ? `<div class="text-[10px] font-normal text-slate-400 flex items-center gap-1 mt-0.5"><span>@${escapeHtml(userAcc.username)} /</span><span id="${passId}" data-secret="${escapeHtml(userAcc.password)}" data-visible="false" class="font-mono font-bold text-slate-600">••••••••</span><button type="button" onclick="toggleMaskedText('${passId}', this)" class="text-slate-400 hover:text-emerald-700"><i data-lucide="eye" class="w-3.5 h-3.5"></i></button></div>` : ''}</td>
-                        <td class="px-3 py-3 text-right">${formatPHP(r.rate)}</td>
-                        <td class="px-3 py-3 text-center"><span class="font-bold text-emerald-700">${r.presentDays}</span> / <span class="font-bold text-amber-600">${r.halfDays}</span></td>
-                        <td class="px-3 py-3 text-right">${formatPHP(r.grossPay)}</td>
-                        <td class="px-3 py-3 text-right text-blue-600">+${formatPHP(r.totalBonus)}</td>
-                        <td class="px-3 py-3 text-right text-red-600">-${formatPHP(r.totalVale)}</td>
-                        <td class="px-3 py-3 text-right font-black text-emerald-900 bg-emerald-50/50">${formatPHP(r.netPay)}</td>
+                        <td class="px-4 py-3 whitespace-nowrap">
+                          <div class="font-semibold text-slate-800">${escapeHtml(a.date)}</div>
+                          <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${isDbk ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-600'}">${isDbk ? `DAYBOOK • ${escapeHtml(a.shift || 'Closing')}` : 'MANUAL'}</span>
+                        </td>
+                        <td class="px-4 py-3">
+                          <div class="font-bold text-slate-900">${escapeHtml(a.staffName || a.auditor || '-')}</div>
+                          <div class="text-[11px] text-slate-400">${escapeHtml(a.auditor || '')}</div>
+                        </td>
+                        <td class="px-4 py-3 text-right">${formatPHP(a.expectedCash)}</td>
+                        <td class="px-4 py-3 text-right font-bold text-emerald-700">${formatPHP(a.actualCash)}</td>
                         <td class="px-4 py-3 text-right whitespace-nowrap">
-                          <button onclick="openPayslipModal('${r.staff.id}')" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-xs font-bold mr-1">Payslip</button>
-                          <button onclick="openStaffProfileModal('${r.staff.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button>
-                          <button onclick="deleteStaffMember('${r.staff.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                          <div class="font-bold ${v < 0 ? 'text-rose-600' : v > 0 ? 'text-emerald-700' : 'text-blue-600'}">${(v > 0 ? '+' : '') + formatPHP(v)}</div>
+                          <div class="text-[10px] font-bold uppercase text-slate-400">${escapeHtml(varianceStatusLabel(v))}</div>
+                        </td>
+                        <td class="px-4 py-3 text-right whitespace-nowrap">
+                          ${a.denominations ? `<button onclick="viewAuditDenomsModal('${a.id}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold mr-1">Bills</button>` : ''}
+                          <button onclick="openCashAuditModal('${a.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                          <button onclick="deleteCashAudit('${a.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
                         </td>
                       </tr>
                     `;
@@ -3794,100 +3688,226 @@
                 </tbody>
               </table>
             </div>
-          </section>
-
-          <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between"><h3 class="font-bold text-slate-800">Bonus &amp; Vale History</h3><button onclick="openBonusValeModal()" class="text-xs font-bold text-emerald-700 hover:underline">+ Add Record</button></div>
-            <div class="overflow-x-auto max-h-72 overflow-y-auto">
-              <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Staff</th><th class="text-left px-4 py-2.5">Type</th><th class="text-right px-4 py-2.5">Amount</th><th class="text-left px-4 py-2.5">Note</th><th class="text-right px-4 py-2.5">Action</th></tr></thead>
-                <tbody class="divide-y divide-slate-100">
-                  ${db.bonusValeHistory.length === 0 ? `<tr><td colspan="6" class="px-4 py-6 text-center text-slate-400">No records yet.</td></tr>` : db.bonusValeHistory.map(h => `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(h.date)}</td><td class="px-4 py-2.5 font-semibold">${escapeHtml(h.staffName)}</td><td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${h.type === 'Bonus' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}">${h.type}</span></td><td class="px-4 py-2.5 text-right font-bold ${h.type === 'Bonus' ? 'text-emerald-700' : 'text-red-600'}">${h.type === 'Bonus' ? '+' : '-'}${formatPHP(h.amount)}</td><td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(h.note || '-')}</td><td class="px-4 py-2.5 text-right"><button onclick="deleteBonusVale('${h.id}')" class="p-1 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td></tr>`).join('')}
-                </tbody>
-              </table>
-            </div>
-          </section>
+          </div>
         </div>
       `;
     }
 
-    function adminSetAttendance(staffId, status) {
+    function openCashAuditModal(editId = null) {
+      const existing = editId ? db.cashAudits.find(a => a.id === editId) : null;
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3"><h3 class="text-lg font-extrabold">${existing ? 'Edit Cash Audit' : 'New Cash Audit'}</h3><button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button></div>
+          <form id="aud-form" class="space-y-4">
+            <div class="grid grid-cols-2 gap-3">
+              <div><label class="text-xs font-bold text-slate-600">Date</label><input id="aud-date" type="date" required value="${existing ? existing.date : todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+              <div><label class="text-xs font-bold text-slate-600">Staff / Store</label><input id="aud-auditor" type="text" required value="${existing ? escapeHtml(existing.staffName || existing.auditor) : escapeHtml(currentUser.name)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div><label class="text-xs font-bold text-slate-600">Expected Cash (₱)</label><input id="aud-exp" type="number" min="0" step="0.01" required value="${existing ? existing.expectedCash : 0}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+              <div><label class="text-xs font-bold text-slate-600">Actual Cash Bills (₱)</label><input id="aud-act" type="number" min="0" step="0.01" required value="${existing ? existing.actualCash : 0}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+            </div>
+            <div><label class="text-xs font-bold text-slate-600">Notes</label><input id="aud-notes" type="text" value="${existing ? escapeHtml(existing.notes || '') : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+            <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save Audit</button></div>
+          </form>
+        </div>
+      `);
+      document.getElementById('aud-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const exp = Number(document.getElementById('aud-exp').value || 0);
+        const act = Number(document.getElementById('aud-act').value || 0);
+        const rec = {
+          ...(existing || {}),
+          id: existing ? existing.id : uid('AUD'),
+          source: existing?.source || 'manual',
+          date: document.getElementById('aud-date').value,
+          auditor: existing?.auditor || currentUser.name,
+          staffName: document.getElementById('aud-auditor').value.trim(),
+          expectedCash: exp,
+          actualCash: act,
+          variance: act - exp,
+          notes: document.getElementById('aud-notes').value.trim(),
+          updatedAt: new Date().toISOString()
+        };
+        if (existing) { const i = db.cashAudits.findIndex(a => a.id === existing.id); db.cashAudits[i] = rec; addLog('Cash Audit', 'EDIT', `Updated audit ${rec.id}`); }
+        else { db.cashAudits.unshift(rec); addLog('Cash Audit', 'ADD', `Cash audit ${rec.staffName}: ${varianceStatusLabel(rec.variance)} ${formatPHP(rec.variance)}`); }
+        saveDB(); closeModal(); showToast('Cash audit saved!', 'success'); renderActiveTab();
+      });
+    }
+
+    function deleteCashAudit(id) {
+      openConfirmModal('Delete Cash Audit?', 'This cash audit record will be permanently deleted.', () => {
+        recordDeletedId('cashAudits', id);
+        db.cashAudits = db.cashAudits.filter(a => a.id !== id);
+        addLog('Cash Audit', 'DELETE', `Deleted cash audit ${id}`, true);
+        showToast('Deleted.', 'info');
+        renderActiveTab();
+      });
+    }
+
+    function renderStaffTab(container) {
+      const attMap = db.attendance[attendanceDate] || {};
+      const cutoffTime = db.settings?.presentCutoffTime || '08:30';
+      const payrollList = db.staff.map(s => calcStaffPayroll(s, payrollStart, payrollEnd));
+      const allWd = db.withdrawalRequests || [];
+      const pendingWdCount = allWd.filter(r => r.status === 'Pending').length;
+      const allAbs = db.absentRequests || [];
+      const pendingAbsCount = allAbs.filter(r => r.status === 'Pending').length;
+      const offNotices = db.offDutyNotices || [];
+      const activeStaffIds = db.staff.filter(s => s.active !== false).map(s => s.id);
+
+      container.innerHTML = `
+        <div class="space-y-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div><h2 class="text-2xl font-extrabold text-slate-900">Staff, Attendance &amp; Payroll</h2><p class="text-sm text-slate-500">Default daily rate: ₱300/day • Half Day: ₱150/day • Cutoff: <strong>${formatTime12Hr(cutoffTime)}</strong></p></div>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="openOffDutyNoticeModal()" class="px-4 py-2.5 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm"><i data-lucide="calendar-off" class="w-4 h-4"></i> Notify Off-Duty</button>
+              <button onclick="openBonusValeModal()" class="px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm"><i data-lucide="hand-coins" class="w-4 h-4"></i> Add Bonus / Vale</button>
+              <button onclick="openStaffModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm"><i data-lucide="user-plus" class="w-4 h-4"></i> Add Staff</button>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl border ${pendingWdCount > 0 ? 'border-amber-300 ring-2 ring-amber-100' : 'border-slate-200'} shadow-sm overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between"><h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="hand-coins" class="w-4 h-4 text-amber-500"></i> Cash Advance (Vale) Requests ${pendingWdCount > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-amber-950">${pendingWdCount} Pending</span>` : ''}</h3></div>
+            <div class="overflow-x-auto max-h-60 overflow-y-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Staff</th><th class="text-right px-4 py-2.5">Amount</th><th class="text-left px-4 py-2.5">Note</th><th class="text-center px-4 py-2.5">Status</th><th class="text-right px-4 py-2.5">Action</th></tr></thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${allWd.length === 0 ? '<tr><td colspan="6" class="px-4 py-6 text-center text-slate-400 text-xs">No cash advance requests yet.</td></tr>' : allWd.map(r => `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(r.date)}</td><td class="px-4 py-2.5 font-bold">${escapeHtml(r.staffName)}</td><td class="px-4 py-2.5 text-right font-black text-amber-700">${formatPHP(r.amount)}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(r.note || '-')}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800'}">${escapeHtml(r.status)}</span></td><td class="px-4 py-2.5 text-right whitespace-nowrap">${r.status === 'Pending' ? `<button onclick="approveWithdrawalRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold mr-1">Approve</button><button onclick="rejectWithdrawalRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 text-xs font-bold mr-1">Reject</button>` : ''}<button onclick="deleteWithdrawalRequest('${r.id}')" class="p-1 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button></td></tr>`).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl border ${pendingAbsCount > 0 ? 'border-rose-300 ring-2 ring-rose-100' : 'border-slate-200'} shadow-sm overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between"><h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="calendar-x" class="w-4 h-4 text-rose-600"></i> Absent / Leave Requests ${pendingAbsCount > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-500 text-white">${pendingAbsCount} Pending</span>` : ''}</h3></div>
+            <div class="overflow-x-auto max-h-60 overflow-y-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Absent Date</th><th class="text-left px-4 py-2.5">Staff</th><th class="text-left px-4 py-2.5">Reason</th><th class="text-center px-4 py-2.5">Status</th><th class="text-right px-4 py-2.5">Action</th></tr></thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${allAbs.length === 0 ? '<tr><td colspan="5" class="px-4 py-6 text-center text-slate-400 text-xs">No absent/leave requests yet.</td></tr>' : allAbs.map(r => `<tr><td class="px-4 py-2.5 whitespace-nowrap font-bold">${escapeHtml(r.date)}</td><td class="px-4 py-2.5 font-bold">${escapeHtml(r.staffName)}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(r.reason || '-')}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800'}">${escapeHtml(r.status)}</span></td><td class="px-4 py-2.5 text-right whitespace-nowrap">${r.status === 'Pending' ? `<button onclick="approveAbsentRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold mr-1">Approve</button><button onclick="rejectAbsentRequest('${r.id}')" class="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 text-xs font-bold mr-1">Reject</button>` : ''}<button onclick="deleteAbsentRequest('${r.id}')" class="p-1 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button></td></tr>`).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between"><h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="calendar-off" class="w-4 h-4 text-indigo-600"></i> Off-Duty / No Duty Notices (${offNotices.length})</h3><button onclick="openOffDutyNoticeModal()" class="text-xs font-bold text-indigo-700 hover:underline">+ Notify Ahead of Time</button></div>
+            <div class="overflow-x-auto max-h-52 overflow-y-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Target Staff</th><th class="text-left px-4 py-2.5">Reason</th><th class="text-center px-4 py-2.5">Staff Seen</th><th class="text-right px-4 py-2.5">Action</th></tr></thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${offNotices.length === 0 ? '<tr><td colspan="5" class="px-4 py-6 text-center text-slate-400 text-xs">No off-duty notices sent yet.</td></tr>' : offNotices.map(n => {
+                    const ackIds = Array.isArray(n.acknowledgedBy) ? n.acknowledgedBy : [];
+                    const isAll = n.staffId === 'ALL';
+                    const targetIds = isAll ? activeStaffIds : [n.staffId];
+                    const seenCount = targetIds.filter(id => ackIds.includes(id)).length;
+                    return `<tr><td class="px-4 py-2.5 font-bold whitespace-nowrap">${escapeHtml(n.date)}</td><td class="px-4 py-2.5 font-semibold text-indigo-700">${escapeHtml(n.staffName || 'All Staff')}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(n.reason || '-')}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${seenCount > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">${isAll ? `${seenCount}/${targetIds.length} Seen` : (seenCount > 0 ? 'Seen' : 'Unseen')}</span></td><td class="px-4 py-2.5 text-right"><button onclick="deleteOffDutyNotice('${n.id}')" class="p-1 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button></td></tr>`;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div><h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="calendar-check" class="w-4 h-4 text-emerald-600"></i> Daily Attendance Manager</h3></div>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <div class="flex items-center gap-1.5 bg-amber-50 border border-amber-200 px-2.5 py-1.5 rounded-xl"><span class="text-[11px] font-bold text-amber-900">Present Cutoff:</span><input type="time" value="${cutoffTime}" onchange="updatePresentCutoff(this.value)" class="px-1.5 py-0.5 rounded-lg border border-amber-300 bg-white text-xs font-bold text-amber-950" /></div>
+                <input type="date" value="${attendanceDate}" onchange="attendanceDate=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              ${db.staff.map(s => {
+                const entry = normalizeAttendanceEntry(attMap[s.id]);
+                const cur = entry.status || 'Absent';
+                const offDuty = getActiveOffDutyNoticeForDate(s.id, attendanceDate);
+                return `
+                  <div class="p-3.5 rounded-xl border ${offDuty ? 'border-indigo-200 bg-indigo-50/40' : 'border-slate-200 bg-slate-50'} space-y-2.5">
+                    <div class="flex items-center justify-between"><div><span class="font-bold text-sm text-slate-800">${escapeHtml(s.name)}</span>${offDuty ? '<span class="ml-1.5 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px] font-bold">NO DUTY</span>' : ''}<p class="text-[11px] font-mono text-slate-500">Time In: <strong>${entry.timeIn ? formatTime12Hr(entry.timeIn) : '--:--'}</strong></p></div><span class="text-xs font-semibold text-slate-500">${formatPHP(s.rate)}/day</span></div>
+                    <div class="grid grid-cols-3 gap-1.5">${['Present', 'Half Day', 'Absent'].map(st => `<button onclick="setAdminAttendance('${s.id}', '${st}')" class="py-1.5 rounded-lg text-xs font-bold border transition ${cur === st ? (st === 'Present' ? 'bg-emerald-600 text-white border-emerald-700' : st === 'Half Day' ? 'bg-amber-500 text-white border-amber-600' : 'bg-red-600 text-white border-red-700') : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}">${st}</button>`).join('')}</div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3"><h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="receipt" class="w-4 h-4 text-emerald-600"></i> Payroll Summary</h3><div class="flex items-center gap-2"><input type="date" value="${payrollStart}" onchange="payrollStart=this.value; renderActiveTab();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold" /><span class="text-slate-400 text-xs">to</span><input type="date" value="${payrollEnd}" onchange="payrollEnd=this.value; renderActiveTab();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold" /></div></div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100"><tr><th class="text-left px-4 py-3">Staff</th><th class="text-center px-3 py-3">Rate</th><th class="text-center px-3 py-3">P / HD / A</th><th class="text-right px-3 py-3">Gross</th><th class="text-right px-3 py-3">Bonus</th><th class="text-right px-3 py-3">Vale</th><th class="text-right px-4 py-3 bg-emerald-50">Net Pay</th><th class="text-right px-4 py-3">Actions</th></tr></thead>
+                <tbody class="divide-y divide-slate-100">${payrollList.map(p => `<tr><td class="px-4 py-3 font-bold">${escapeHtml(p.staff.name)}</td><td class="px-3 py-3 text-center text-xs text-slate-500">${formatPHP(p.rate)}</td><td class="px-3 py-3 text-center text-xs font-semibold"><span class="text-emerald-700">${p.presentDays}</span> / <span class="text-amber-600">${p.halfDays}</span> / <span class="text-red-600">${p.absentDays}</span></td><td class="px-3 py-3 text-right">${formatPHP(p.grossPay)}</td><td class="px-3 py-3 text-right text-emerald-700 font-semibold">+${formatPHP(p.totalBonus)}</td><td class="px-3 py-3 text-right text-red-600 font-semibold">-${formatPHP(p.totalVale)}</td><td class="px-4 py-3 text-right font-black text-emerald-900 bg-emerald-50/50">${formatPHP(p.netPay)}</td><td class="px-4 py-3 text-right whitespace-nowrap"><button onclick="openPayslipModal('${p.staff.id}')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-emerald-700 text-white text-xs font-bold mr-1 inline-flex items-center gap-1"><i data-lucide="printer" class="w-3.5 h-3.5"></i> Payslip</button><button onclick="openStaffModal('${p.staff.id}')" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button><button onclick="deleteStaff('${p.staff.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td></tr>`).join('')}</tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-slate-100"><h3 class="font-bold text-slate-800">Bonus &amp; Vale History</h3></div>
+            <div class="overflow-x-auto max-h-64 overflow-y-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Staff</th><th class="text-left px-4 py-2.5">Type</th><th class="text-right px-4 py-2.5">Amount</th><th class="text-left px-4 py-2.5">Note</th><th class="text-right px-4 py-2.5">Actions</th></tr></thead>
+                <tbody class="divide-y divide-slate-100">${db.bonusValeHistory.length === 0 ? '<tr><td colspan="6" class="px-4 py-6 text-center text-slate-400 text-xs">No bonus/vale entries.</td></tr>' : db.bonusValeHistory.map(h => `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(h.date)}</td><td class="px-4 py-2.5 font-semibold">${escapeHtml(h.staffName)}</td><td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${h.type === 'Bonus' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}">${h.type}</span></td><td class="px-4 py-2.5 text-right font-bold ${h.type === 'Bonus' ? 'text-emerald-700' : 'text-red-600'}">${h.type === 'Bonus' ? '+' : '-'}${formatPHP(h.amount)}</td><td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(h.note || '-')}</td><td class="px-4 py-2.5 text-right"><button onclick="deleteBonusVale('${h.id}')" class="p-1 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button></td></tr>`).join('')}</tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between"><h3 class="font-bold text-slate-800">User Accounts &amp; Passwords</h3><span class="text-xs text-slate-400">Admin can update credentials</span></div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500"><tr><th class="text-left px-4 py-2.5">Name</th><th class="text-left px-4 py-2.5">Role</th><th class="text-left px-4 py-2.5">Username</th><th class="text-left px-4 py-2.5">Password</th><th class="text-right px-4 py-2.5">Edit</th></tr></thead>
+                <tbody class="divide-y divide-slate-100">${db.users.map(u => `<tr><td class="px-4 py-2.5 font-semibold">${escapeHtml(u.name)}</td><td class="px-4 py-2.5 uppercase text-xs font-bold">${u.role}</td><td class="px-4 py-2.5 font-mono text-xs">${escapeHtml(u.username)}</td><td class="px-4 py-2.5 font-mono text-xs"><div class="inline-flex items-center gap-1.5"><span id="pwd-${u.id}" data-visible="false" data-secret="${escapeHtml(u.password)}">••••••••</span><button type="button" onclick="toggleMaskedText('pwd-${u.id}', this)" class="text-slate-400 hover:text-slate-700"><i data-lucide="eye" class="w-3.5 h-3.5"></i></button></div></td><td class="px-4 py-2.5 text-right"><button onclick="openUserCredModal('${u.id}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-100 text-xs font-bold">Edit Login</button></td></tr>`).join('')}</tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function setAdminAttendance(staffId, status) {
       const existing = getAttendanceEntry(attendanceDate, staffId);
       const timeIn = status === 'Absent' ? '' : (existing.timeIn || currentTime24Str());
       setAttendanceEntry(attendanceDate, staffId, { status, timeIn, timestamp: new Date().toISOString(), updatedBy: currentUser.name });
       const stf = db.staff.find(s => s.id === staffId);
-      addLog('Attendance', 'UPDATE', `Set ${stf?.name || staffId} to ${status}${timeIn ? ` (${formatTime12Hr(timeIn)})` : ''} on ${attendanceDate}`);
-      saveDB(); showToast(`Attendance updated to ${status}`, 'success'); renderActiveTab();
+      addLog('Attendance', 'ADMIN_EDIT', `Set ${stf?.name || staffId} to ${status}${timeIn ? ` (${formatTime12Hr(timeIn)})` : ''} on ${attendanceDate}`);
+      saveDB(); showToast(`Updated ${stf?.name || 'staff'} → ${status}`, 'success'); renderActiveTab();
     }
 
-    function adminSetAttendanceTimeIn(staffId, time24) {
-      const status = getStatusFromTimeIn(time24);
-      setAttendanceEntry(attendanceDate, staffId, { status, timeIn: time24 || '', timestamp: new Date().toISOString(), updatedBy: currentUser.name });
-      const stf = db.staff.find(s => s.id === staffId);
-      addLog('Attendance', 'TIME_IN_EDIT', `Set ${stf?.name || staffId} Time In to ${time24 ? formatTime12Hr(time24) : 'blank'} → ${status} on ${attendanceDate}`);
-      saveDB(); showToast(`Time In updated (${time24 ? formatTime12Hr(time24) : 'cleared'}) → ${status}`, 'success'); renderActiveTab();
-    }
-
-    function openStaffProfileModal(editId = null) {
-      const stf = editId ? db.staff.find(s => s.id === editId) : null;
-      const usr = stf ? db.users.find(u => u.staffId === stf.id) : null;
+    function openStaffModal(editId = null) {
+      const existing = editId ? db.staff.find(s => s.id === editId) : null;
       openModal(`
         <div class="p-6 space-y-4">
-          <div class="flex items-center justify-between border-b border-slate-100 pb-3"><h3 class="text-lg font-extrabold">${stf ? 'Edit Staff Profile' : 'Add New Staff'}</h3><button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button></div>
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3"><h3 class="text-lg font-extrabold">${existing ? 'Edit Staff Member' : 'Add Staff Member'}</h3><button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button></div>
           <form id="stf-form" class="space-y-4">
-            <div class="grid grid-cols-2 gap-3">
-              <div><label class="text-xs font-bold text-slate-600">Full Name</label><input id="stf-name" type="text" required value="${stf ? escapeHtml(stf.name) : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-              <div><label class="text-xs font-bold text-slate-600">Daily Rate (₱)</label><input id="stf-rate" type="number" min="1" required value="${stf ? stf.rate : 300}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-            </div>
-            <div class="grid grid-cols-2 gap-3">
-              <div><label class="text-xs font-bold text-slate-600">Login Username</label><input id="stf-user" type="text" required value="${usr ? escapeHtml(usr.username) : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-              <div>
-                <label class="text-xs font-bold text-slate-600">Password</label>
-                <div class="relative mt-1"><input id="stf-pass" type="password" required value="${usr ? escapeHtml(usr.password) : '1234'}" class="w-full pl-3 pr-10 py-2 rounded-xl border border-slate-200 text-sm" /><button type="button" onclick="togglePasswordInput('stf-pass', this)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-emerald-700"><i data-lucide="eye" class="w-4 h-4"></i></button></div>
-              </div>
-            </div>
+            <div><label class="text-xs font-bold text-slate-600">Full Name</label><input id="stf-name" type="text" required value="${existing ? escapeHtml(existing.name) : ''}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+            <div><label class="text-xs font-bold text-slate-600">Daily Rate (₱/day)</label><input id="stf-rate" type="number" min="0" step="1" required value="${existing ? existing.rate : 300}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
+            ${!existing ? `<div class="grid grid-cols-2 gap-3"><div><label class="text-xs font-bold text-slate-600">Login Username</label><input id="stf-user" type="text" required class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div><div><label class="text-xs font-bold text-slate-600">Initial Password</label><input id="stf-pass" type="text" required value="1234" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div></div>` : ''}
             <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save Staff</button></div>
           </form>
         </div>
-      `, 'max-w-md');
+      `);
       document.getElementById('stf-form').addEventListener('submit', (e) => {
         e.preventDefault();
         const name = document.getElementById('stf-name').value.trim();
         const rate = Number(document.getElementById('stf-rate').value || 300);
-        const username = document.getElementById('stf-user').value.trim().toLowerCase();
-        const password = document.getElementById('stf-pass').value;
-        if (db.users.some(u => u.username.toLowerCase() === username && u.id !== usr?.id)) return showToast('Username already taken.', 'error');
-        if (stf) {
-          stf.name = name; stf.rate = rate; stf.username = username;
-          if (usr) { usr.name = name; usr.username = username; usr.password = password; }
-          else db.users.push({ id: uid('USR'), username, password, role: 'staff', name, staffId: stf.id });
-          addLog('Staff', 'EDIT', `Updated staff profile: ${name}`);
-        } else {
-          const staffId = uid('STF');
-          db.staff.push({ id: staffId, name, rate, active: true, username });
-          db.users.push({ id: uid('USR'), username, password, role: 'staff', name, staffId });
-          addLog('Staff', 'ADD', `Added new staff: ${name}`);
-        }
+        if (existing) { existing.name = name; existing.rate = rate; const u = db.users.find(x => x.staffId === existing.id); if (u) u.name = name; addLog('Staff', 'EDIT', `Updated staff ${name}`); }
+        else { const id = uid('STF'); const username = document.getElementById('stf-user').value.trim().toLowerCase(); const password = document.getElementById('stf-pass').value; db.staff.push({ id, name, rate, active: true, username }); db.users.push({ id: `USR-${id}`, username, password, role: 'staff', name, staffId: id }); addLog('Staff', 'ADD', `Added staff ${name}`); }
         saveDB(); closeModal(); showToast('Staff saved!', 'success'); renderActiveTab();
       });
     }
 
-    function deleteStaffMember(staffId) {
-      const target = db.staff.find(s => s.id === staffId);
-      if (!target) return;
-      openConfirmModal(
-        'Remove Staff Member?',
-        `Remove ${target.name} and their login account?`,
-        () => {
-          recordDeletedId('staff', staffId);
-          db.users.filter(u => u.staffId === staffId).forEach(u => recordDeletedId('users', u.id));
-          db.staff = db.staff.filter(s => s.id !== staffId);
-          db.users = db.users.filter(u => u.staffId !== staffId);
-          addLog('Staff', 'DELETE', `Removed staff: ${target.name}`, true);
-          showToast('Staff removed.', 'info');
-          renderActiveTab();
-        }
-      );
+    function deleteStaff(id) {
+      const target = db.staff.find(s => s.id === id);
+      openConfirmModal('Delete Staff Member?', `Delete staff "${target?.name || id}" and their login account?`, () => {
+        recordDeletedId('staff', id);
+        db.users.filter(u => u.staffId === id).forEach(u => recordDeletedId('users', u.id));
+        db.staff = db.staff.filter(s => s.id !== id);
+        db.users = db.users.filter(u => u.staffId !== id);
+        addLog('Staff', 'DELETE', `Deleted staff ${id}`, true);
+        showToast('Staff deleted.', 'info');
+        renderActiveTab();
+      });
     }
 
     function openBonusValeModal() {
@@ -3897,90 +3917,90 @@
           <form id="bv-form" class="space-y-4">
             <div class="grid grid-cols-2 gap-3">
               <div><label class="text-xs font-bold text-slate-600">Date</label><input id="bv-date" type="date" required value="${todayStr()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-              <div><label class="text-xs font-bold text-slate-600">Type</label><select id="bv-type" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"><option value="Bonus">Bonus (+)</option><option value="Vale">Vale / Deduction (-)</option></select></div>
+              <div><label class="text-xs font-bold text-slate-600">Type</label><select id="bv-type" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"><option value="Bonus">Bonus (+)</option><option value="Vale">Vale / Cash Advance (-)</option></select></div>
             </div>
-            <div class="grid grid-cols-2 gap-3">
-              <div><label class="text-xs font-bold text-slate-600">Staff</label><select id="bv-staff" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">${db.staff.map(s => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('')}</select></div>
-              <div><label class="text-xs font-bold text-slate-600">Amount (₱)</label><input id="bv-amt" type="number" min="1" step="0.01" required class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" /></div>
-            </div>
+            <div><label class="text-xs font-bold text-slate-600">Staff Member</label><select id="bv-staff" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">${db.staff.map(s => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('')}</select></div>
+            <div><label class="text-xs font-bold text-slate-600">Amount (₱)</label><input id="bv-amount" type="number" min="1" step="0.01" required class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
             <div><label class="text-xs font-bold text-slate-600">Note</label><input id="bv-note" type="text" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
-            <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Save Record</button></div>
+            <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-amber-500 text-white text-sm font-bold">Record Entry</button></div>
           </form>
         </div>
-      `, 'max-w-md');
+      `);
       document.getElementById('bv-form').addEventListener('submit', (e) => {
         e.preventDefault();
         const staffId = document.getElementById('bv-staff').value;
         const stf = db.staff.find(s => s.id === staffId);
         const type = document.getElementById('bv-type').value;
-        const amount = Number(document.getElementById('bv-amt').value || 0);
-        const date = document.getElementById('bv-date').value;
+        const amount = Number(document.getElementById('bv-amount').value || 0);
         const note = document.getElementById('bv-note').value.trim();
-        db.bonusValeHistory.unshift({ id: uid('BVH'), date, staffId, staffName: stf ? stf.name : 'Unknown', type, amount, note, timestamp: new Date().toISOString() });
+        db.bonusValeHistory.unshift({ id: uid('BVH'), date: document.getElementById('bv-date').value, staffId, staffName: stf?.name || 'Unknown', type, amount, note, timestamp: new Date().toISOString() });
         addLog('Payroll', type.toUpperCase(), `${stf?.name}: ${type} ${formatPHP(amount)}`);
         saveDB(); closeModal(); showToast(`${type} recorded!`, 'success'); renderActiveTab();
       });
     }
 
     function deleteBonusVale(id) {
-      const target = db.bonusValeHistory.find(h => h.id === id);
-      openConfirmModal(
-        'Delete Bonus / Vale Record?',
-        `Delete ${target ? `${target.staffName}'s ${target.type} (${formatPHP(target.amount)})` : id}?`,
-        () => {
-          recordDeletedId('bonusValeHistory', id);
-          db.bonusValeHistory = db.bonusValeHistory.filter(h => h.id !== id);
-          addLog('Payroll', 'DELETE', `Deleted ${target ? `${target.staffName} ${target.type} ${formatPHP(target.amount)}` : id}`, true);
-          showToast('Record deleted.', 'info');
-          renderActiveTab();
-        }
-      );
+      openConfirmModal('Delete Bonus/Vale Record?', 'This record will be removed from payroll calculations.', () => {
+        recordDeletedId('bonusValeHistory', id);
+        db.bonusValeHistory = db.bonusValeHistory.filter(h => h.id !== id);
+        addLog('Payroll', 'DELETE', `Deleted bonus/vale record ${id}`, true);
+        showToast('Record deleted.', 'info');
+        renderActiveTab();
+      });
+    }
+
+    function openUserCredModal(userId) {
+      const u = db.users.find(x => x.id === userId);
+      if (!u) return;
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3"><h3 class="text-lg font-extrabold">Edit Login: ${escapeHtml(u.name)}</h3><button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button></div>
+          <form id="cred-form" class="space-y-4">
+            <div><label class="text-xs font-bold text-slate-600">Username</label><input id="cred-user" type="text" required value="${escapeHtml(u.username)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-mono" /></div>
+            <div><label class="text-xs font-bold text-slate-600">Password</label><input id="cred-pass" type="text" required value="${escapeHtml(u.password)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-mono" /></div>
+            <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold">Update Login</button></div>
+          </form>
+        </div>
+      `);
+      document.getElementById('cred-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        u.username = document.getElementById('cred-user').value.trim().toLowerCase();
+        u.password = document.getElementById('cred-pass').value;
+        addLog('Auth', 'CRED_UPDATE', `Updated credentials for ${u.name}`);
+        saveDB(); closeModal(); showToast('Credentials updated!', 'success'); renderActiveTab();
+      });
     }
 
     function openPayslipModal(staffId) {
-      const stf = db.staff.find(s => s.id === staffId);
-      if (!stf) return;
-      const p = calcStaffPayroll(stf, payrollStart, payrollEnd);
+      const staff = db.staff.find(s => s.id === staffId);
+      if (!staff) return;
+      const p = calcStaffPayroll(staff, payrollStart, payrollEnd);
+      const hist = db.bonusValeHistory.filter(h => h.staffId === staffId && h.date >= payrollStart && h.date <= payrollEnd);
       openModal(`
         <div class="p-6 space-y-4">
-          <div class="flex items-center justify-between border-b border-slate-100 pb-3 no-print"><h3 class="text-lg font-extrabold">Printable Payslip</h3><div class="flex gap-2"><button onclick="window.print()" class="px-4 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"><i data-lucide="printer" class="w-3.5 h-3.5"></i> Print / Save PDF</button><button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button></div></div>
-          <div id="printable-payslip" class="bg-white border border-slate-300 rounded-xl p-6 space-y-4 text-slate-900">
-            <div class="text-center border-b border-slate-200 pb-3"><h2 class="text-xl font-black uppercase tracking-tight">J&amp;R Vegetables and Spices Store</h2><p class="text-xs text-slate-500">Official Staff Payslip • Period: ${payrollStart} to ${payrollEnd}</p></div>
-            <div class="flex justify-between text-sm"><div><p class="text-xs text-slate-400 uppercase font-bold">Employee</p><p class="font-extrabold text-base">${escapeHtml(stf.name)}</p></div><div class="text-right"><p class="text-xs text-slate-400 uppercase font-bold">Daily Rate</p><p class="font-bold">${formatPHP(p.rate)} / day</p></div></div>
-            <div class="grid grid-cols-3 gap-2 text-center text-xs bg-slate-50 p-3 rounded-lg border border-slate-200"><div><span class="text-slate-400 block">Present</span><strong class="text-sm text-emerald-700">${p.presentDays}</strong></div><div><span class="text-slate-400 block">Half Days</span><strong class="text-sm text-amber-600">${p.halfDays}</strong></div><div><span class="text-slate-400 block">Absent</span><strong class="text-sm text-red-600">${p.absentDays}</strong></div></div>
-            <div class="space-y-1.5 text-sm border-t border-b border-slate-200 py-3">
-              <div class="flex justify-between"><span>Gross Pay</span><span class="font-bold">${formatPHP(p.grossPay)}</span></div>
-              <div class="flex justify-between text-blue-700"><span>Total Bonus</span><span class="font-bold">+${formatPHP(p.totalBonus)}</span></div>
-              <div class="flex justify-between text-red-600"><span>Total Vale / Deductions</span><span class="font-bold">-${formatPHP(p.totalVale)}</span></div>
-            </div>
-            <div class="flex justify-between items-center bg-emerald-900 text-white p-4 rounded-xl"><span class="text-xs uppercase font-bold tracking-wider">NET PAY</span><span class="text-2xl font-black">${formatPHP(p.netPay)}</span></div>
+          <div id="printable-payslip" class="space-y-4">
+            <div class="text-center border-b-2 border-emerald-800 pb-3"><h2 class="text-xl font-black text-emerald-950 uppercase">J&amp;R Vegetables and Spices Store</h2><p class="text-xs text-slate-500 uppercase tracking-widest mt-0.5">Official Staff Payslip</p></div>
+            <div class="grid grid-cols-2 gap-3 text-sm bg-slate-50 p-3.5 rounded-xl border border-slate-200"><div><p class="text-xs text-slate-500">Employee Name</p><p class="font-bold text-slate-900">${escapeHtml(staff.name)}</p></div><div><p class="text-xs text-slate-500">Pay Period</p><p class="font-bold text-slate-900">${payrollStart} to ${payrollEnd}</p></div><div><p class="text-xs text-slate-500">Daily Rate</p><p class="font-bold">${formatPHP(p.rate)} / day</p></div><div><p class="text-xs text-slate-500">Attendance</p><p class="font-bold">${p.presentDays} Full • ${p.halfDays} Half • ${p.absentDays} Absent</p></div></div>
+            <table class="w-full text-sm border border-slate-200 rounded-xl overflow-hidden"><thead class="bg-slate-100 text-xs uppercase"><tr><th class="text-left px-3 py-2">Description</th><th class="text-right px-3 py-2">Amount</th></tr></thead><tbody class="divide-y divide-slate-100"><tr><td class="px-3 py-2">Regular Pay (${p.presentDays} × ${formatPHP(p.rate)})</td><td class="px-3 py-2 text-right">${formatPHP(p.presentDays * p.rate)}</td></tr><tr><td class="px-3 py-2">Half Day Pay (${p.halfDays} × ${formatPHP(p.rate * 0.5)})</td><td class="px-3 py-2 text-right">${formatPHP(p.halfDays * p.rate * 0.5)}</td></tr><tr><td class="px-3 py-2 font-semibold text-emerald-700">Total Bonus</td><td class="px-3 py-2 text-right font-semibold text-emerald-700">+${formatPHP(p.totalBonus)}</td></tr><tr><td class="px-3 py-2 font-semibold text-red-600">Total Vale / Deductions</td><td class="px-3 py-2 text-right font-semibold text-red-600">-${formatPHP(p.totalVale)}</td></tr></tbody><tfoot class="bg-emerald-900 text-white font-black text-base"><tr><td class="px-3 py-3">NET PAY</td><td class="px-3 py-3 text-right">${formatPHP(p.netPay)}</td></tr></tfoot></table>
+            ${hist.length > 0 ? `<div class="text-xs space-y-1"><p class="font-bold uppercase text-slate-500">Bonus / Vale Breakdown:</p>${hist.map(h => `<div class="flex justify-between border-b border-slate-100 py-1"><span>${h.date} • ${h.type} (${escapeHtml(h.note || '-')})</span><span class="font-bold">${h.type === 'Bonus' ? '+' : '-'}${formatPHP(h.amount)}</span></div>`).join('')}</div>` : ''}
+            <div class="grid grid-cols-2 gap-8 pt-8 text-center text-xs text-slate-500"><div class="border-t border-slate-400 pt-1">Prepared by: Owner / Admin</div><div class="border-t border-slate-400 pt-1">Received by: ${escapeHtml(staff.name)}</div></div>
           </div>
+          <div class="flex justify-end gap-2 no-print border-t border-slate-100 pt-3"><button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Close</button><button onclick="window.print()" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold flex items-center gap-2"><i data-lucide="printer" class="w-4 h-4"></i> Print Payslip</button></div>
         </div>
       `, 'max-w-lg');
     }
 
     function getFilteredLogs() {
-      const q = logSearch.trim().toLowerCase();
       return (db.logs || []).filter(l => {
-        const modOk = logModuleFilter === 'ALL' || l.module === logModuleFilter;
-        const txtOk = !q || `${l.user || ''} ${l.module || ''} ${l.action || ''} ${l.details || ''}`.toLowerCase().includes(q);
-        return modOk && txtOk;
+        const modMatch = logModuleFilter === 'ALL' || l.module === logModuleFilter;
+        const q = logSearch.trim().toLowerCase();
+        return modMatch && (!q || `${l.user} ${l.module} ${l.action} ${l.details}`.toLowerCase().includes(q));
       });
     }
 
-    function buildLogsRowsHtml(filteredLogs) {
-      if (filteredLogs.length === 0) {
-        return `<tr><td colspan="5" class="px-4 py-8 text-center text-slate-400">No logs matching your filter.</td></tr>`;
-      }
-      return filteredLogs.map(l => `
-        <tr>
-          <td class="px-4 py-2.5 text-xs text-slate-500 whitespace-nowrap">${new Date(l.timestamp).toLocaleString()}</td>
-          <td class="px-4 py-2.5 font-semibold text-xs">${escapeHtml(l.user)}</td>
-          <td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-bold">${escapeHtml(l.module)}</span></td>
-          <td class="px-4 py-2.5 text-xs font-bold text-emerald-700">${escapeHtml(l.action)}</td>
-          <td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(l.details)}</td>
-        </tr>
-      `).join('');
+    function buildLogsRowsHtml(filtered) {
+      if (filtered.length === 0) return '<tr><td colspan="4" class="px-4 py-8 text-center text-slate-400 text-xs">No logs found.</td></tr>';
+      return filtered.map(l => `<tr><td class="px-4 py-2.5 text-xs text-slate-500 whitespace-nowrap">${new Date(l.timestamp).toLocaleString()}</td><td class="px-4 py-2.5 text-xs font-semibold whitespace-nowrap">${escapeHtml(l.user)}</td><td class="px-4 py-2.5 whitespace-nowrap"><span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">${escapeHtml(l.module)}</span> <span class="text-[10px] font-mono text-slate-500">${escapeHtml(l.action)}</span></td><td class="px-4 py-2.5 text-xs text-slate-700">${escapeHtml(l.details)}</td></tr>`).join('');
     }
 
     function handleLogFilterChange(type, val) {
@@ -3994,462 +4014,138 @@
     }
 
     function renderLogsTab(container) {
-      const modules = ['ALL', ...Array.from(new Set((db.logs || []).map(l => l.module).filter(Boolean)))];
-      const filteredLogs = getFilteredLogs();
-
+      const modules = ['ALL', ...new Set(db.logs.map(l => l.module))];
+      const filtered = getFilteredLogs();
       container.innerHTML = `
         <div class="space-y-6">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div><h2 class="text-2xl font-extrabold text-slate-900">Audit Logs</h2><p class="text-sm text-slate-500">Full activity trail for accountability (including Cash Audit &amp; Daybook bill breakdowns).</p></div>
-            <button onclick="exportAuditLogsCSV()" class="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"><i data-lucide="download" class="w-4 h-4"></i> Export Logs CSV</button>
+          <div><h2 class="text-2xl font-extrabold text-slate-900">Activity Audit Logs</h2><p class="text-sm text-slate-500">Includes Staff Announcements, Daybook approvals, Bills &amp; Coins summary, Inventory &amp; Stock Syncs.</p></div>
+          <div class="flex flex-wrap gap-3 bg-white p-4 rounded-2xl border border-slate-200">
+            <input type="text" value="${escapeHtml(logSearch)}" oninput="handleLogFilterChange('search', this.value)" placeholder="Search logs (name, bills, stock, approval...)" class="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-emerald-600" />
+            <select onchange="handleLogFilterChange('module', this.value)" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-semibold">${modules.map(m => `<option value="${m}" ${logModuleFilter === m ? 'selected' : ''}>${m}</option>`).join('')}</select>
           </div>
-          <div class="flex flex-wrap gap-2 bg-white p-3.5 rounded-2xl border border-slate-200">
-            <input type="text" value="${escapeHtml(logSearch)}" oninput="handleLogFilterChange('search', this.value)" placeholder="Search user, action, details, bills..." class="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:border-emerald-600" />
-            <select onchange="handleLogFilterChange('module', this.value)" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
-              ${modules.map(m => `<option value="${escapeHtml(m)}" ${logModuleFilter === m ? 'selected' : ''}>${m === 'ALL' ? 'All Modules' : escapeHtml(m)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="overflow-x-auto max-h-[65vh] overflow-y-auto">
-              <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100 sticky top-0"><tr><th class="text-left px-4 py-3">Timestamp</th><th class="text-left px-4 py-3">User</th><th class="text-left px-4 py-3">Module</th><th class="text-left px-4 py-3">Action</th><th class="text-left px-4 py-3">Details</th></tr></thead>
-                <tbody id="logs-tbody" class="divide-y divide-slate-100">${buildLogsRowsHtml(filteredLogs)}</tbody>
-              </table>
-            </div>
-          </div>
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden"><div class="overflow-x-auto max-h-[65vh] overflow-y-auto"><table class="w-full text-sm"><thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0 border-b border-slate-100"><tr><th class="text-left px-4 py-3">Timestamp</th><th class="text-left px-4 py-3">User</th><th class="text-left px-4 py-3">Module / Action</th><th class="text-left px-4 py-3">Details</th></tr></thead><tbody id="logs-tbody" class="divide-y divide-slate-100">${buildLogsRowsHtml(filtered)}</tbody></table></div></div>
         </div>
       `;
     }
 
-    function exportAuditLogsCSV() {
-      const headers = ['Timestamp', 'User', 'Module', 'Action', 'Details'];
-      const rows = (db.logs || []).map(l => [l.timestamp, l.user, l.module, l.action, l.details].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','));
-      const csv = [headers.join(','), ...rows].join('\n');
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `jr_audit_logs_${todayStr()}.csv`; a.click(); URL.revokeObjectURL(a.href);
-      showToast('Audit Logs CSV exported!', 'success');
-    }
-
-    let sqlJsReadyPromise = null;
-    function getSqlJs() {
-      if (!sqlJsReadyPromise) {
-        sqlJsReadyPromise = initSqlJs({
-          locateFile: file => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${file}`
-        });
-      }
-      return sqlJsReadyPromise;
-    }
-
-    async function parseVyaparFile(file) {
-      const ab = await file.arrayBuffer();
-      const head = new Uint8Array(ab.slice(0, 4));
-      let sqliteBytes;
-      if (head[0] === 0x50 && head[1] === 0x4b) {
-        const zip = await JSZip.loadAsync(ab);
-        const candidates = Object.keys(zip.files).filter(k => !zip.files[k].dir && !k.includes('__MACOSX'));
-        const dbEntryName = candidates.find(k => /\.(vyp|db|sqlite|sqlite3)$/i.test(k))
-          || candidates.sort((a, b) => (zip.files[b]._data?.uncompressedSize || 0) - (zip.files[a]._data?.uncompressedSize || 0))[0];
-        if (!dbEntryName) throw new Error('Walang nakitang database inside this .vyb zip file.');
-        sqliteBytes = await zip.files[dbEntryName].async('uint8array');
-      } else {
-        sqliteBytes = new Uint8Array(ab);
-      }
-
-      const SQL = await getSqlJs();
-      const vdb = new SQL.Database(sqliteBytes);
-      const qAll = (sql) => {
-        try {
-          const res = vdb.exec(sql);
-          if (!res || !res[0]) return [];
-          const { columns, values } = res[0];
-          return values.map(row => {
-            const obj = {};
-            columns.forEach((c, i) => obj[c] = row[i]);
-            return obj;
-          });
-        } catch (_) { return []; }
-      };
-
-      const tables = qAll("SELECT name FROM sqlite_master WHERE type='table'").map(r => r.name);
-      const lowerMap = Object.fromEntries(tables.map(t => [t.toLowerCase(), t]));
-      const findTable = (names) => names.map(n => lowerMap[n.toLowerCase()]).find(Boolean) || null;
-      const getCols = (tbl) => tbl ? qAll(`PRAGMA table_info("${tbl}")`).map(r => r.name) : [];
-      const pickCol = (cols, candidates) => candidates.find(c => cols.some(x => x.toLowerCase() === c.toLowerCase())) || null;
-
-      const txnTbl = findTable(['kb_transactions', 'transactions', 'txns']);
-      const liTbl = findTable(['kb_lineitems', 'lineitems', 'line_items', 'txn_lineitems']);
-      const itemTbl = findTable(['kb_items', 'items']);
-      const unitTbl = findTable(['kb_item_units', 'item_units', 'units']);
-      const catTbl = findTable(['kb_item_categories', 'item_categories', 'categories']);
-
-      const txnCols = getCols(txnTbl);
-      const liCols = getCols(liTbl);
-      const itemCols = getCols(itemTbl);
-
-      const unitMap = {};
-      if (unitTbl) {
-        const uCols = getCols(unitTbl);
-        const uidC = pickCol(uCols, ['unit_id', 'id']);
-        const uNameC = pickCol(uCols, ['unit_short_name', 'unit_name', 'short_name', 'name']);
-        if (uidC && uNameC) {
-          qAll(`SELECT "${uidC}" AS id, "${uNameC}" AS name FROM "${unitTbl}"`).forEach(u => {
-            unitMap[String(u.id)] = u.name || 'pcs';
-          });
-        }
-      }
-
-      const catMap = {};
-      if (catTbl) {
-        const cCols = getCols(catTbl);
-        const cidC = pickCol(cCols, ['item_category_id', 'category_id', 'id']);
-        const cNameC = pickCol(cCols, ['item_category_name', 'category_name', 'name']);
-        if (cidC && cNameC) {
-          qAll(`SELECT "${cidC}" AS id, "${cNameC}" AS name FROM "${catTbl}"`).forEach(c => {
-            catMap[String(c.id)] = c.name || 'General';
-          });
-        }
-      }
-
-      let inventoryItems = [];
-      if (itemTbl) {
-        const iId = pickCol(itemCols, ['item_id', 'id']);
-        const iName = pickCol(itemCols, ['item_name', 'name']);
-        const iStock = pickCol(itemCols, ['item_stock_quantity', 'stock_quantity', 'current_stock', 'quantity']);
-        const iMin = pickCol(itemCols, ['item_min_stock_quantity', 'min_stock_quantity', 'low_stock_alert']);
-        const iCost = pickCol(itemCols, ['item_purchase_price', 'purchase_price', 'cost_price']);
-        const iSale = pickCol(itemCols, ['item_sale_price', 'sale_price', 'selling_price']);
-        const iUnit = pickCol(itemCols, ['base_unit_id', 'item_unit_id', 'unit_id', 'item_unit', 'unit']);
-        const iCat = pickCol(itemCols, ['item_category_id', 'category_id']);
-        const iType = pickCol(itemCols, ['item_type', 'type']);
-
-        if (iName) {
-          const rows = qAll(`
-            SELECT
-              ${iId ? `"${iId}"` : 'NULL'} AS id,
-              "${iName}" AS name,
-              ${iStock ? `"${iStock}"` : '0'} AS stock_qty,
-              ${iMin ? `"${iMin}"` : '0'} AS low_stock,
-              ${iCost ? `"${iCost}"` : '0'} AS purchase_price,
-              ${iSale ? `"${iSale}"` : '0'} AS sale_price,
-              ${iUnit ? `"${iUnit}"` : 'NULL'} AS unit_ref,
-              ${iCat ? `"${iCat}"` : 'NULL'} AS cat_ref,
-              ${iType ? `"${iType}"` : '1'} AS item_type
-            FROM "${itemTbl}"
-            WHERE "${iName}" IS NOT NULL AND TRIM("${iName}") != ''
-          `);
-          inventoryItems = rows
-            .filter(r => Number(r.item_type ?? 1) !== 2)
-            .map(r => {
-              const uRef = r.unit_ref !== null && r.unit_ref !== undefined ? String(r.unit_ref) : '';
-              const cRef = r.cat_ref !== null && r.cat_ref !== undefined ? String(r.cat_ref) : '';
-              return {
-                vyaparId: r.id !== null && r.id !== undefined ? String(r.id) : null,
-                name: String(r.name).trim(),
-                stockQty: Number(r.stock_qty || 0),
-                lowStockAt: Number(r.low_stock || 0),
-                purchasePrice: Number(r.purchase_price || 0),
-                salePrice: Number(r.sale_price || 0),
-                unit: unitMap[uRef] || (isNaN(Number(uRef)) && uRef ? uRef : 'pcs'),
-                category: catMap[cRef] || 'General'
-              };
-            });
-        }
-      }
-
-      let salesRows = [];
-      if (txnTbl) {
-        const dCol = pickCol(txnCols, ['txn_date', 'date', 'created_at']);
-        const cashCol = pickCol(txnCols, ['txn_cash_amount', 'cash_amount', 'paid_amount', 'received_amount']);
-        const balCol = pickCol(txnCols, ['txn_balance_amount', 'balance_amount']);
-        const typeCol = pickCol(txnCols, ['txn_type', 'type']);
-        const refCol = pickCol(txnCols, ['txn_ref_number_char', 'txn_ref_number', 'ref_number', 'invoice_no']);
-        if (dCol && cashCol) {
-          salesRows = qAll(`
-            SELECT "${dCol}" AS dt, "${cashCol}" AS cash_amt,
-                   ${balCol ? `"${balCol}"` : '0'} AS bal_amt,
-                   ${typeCol ? `"${typeCol}"` : '1'} AS ttype,
-                   ${refCol ? `"${refCol}"` : "''"} AS ref
-            FROM "${txnTbl}"
-            WHERE "${dCol}" IS NOT NULL
-            ORDER BY "${dCol}" DESC
-            LIMIT 2000
-          `);
-        }
-      }
-
-      let stockOutRows = [];
-      if (liTbl && txnTbl) {
-        const liTxn = pickCol(liCols, ['lineitem_txn_id', 'txn_id']);
-        const tId = pickCol(txnCols, ['txn_id', 'id']);
-        const liItem = pickCol(liCols, ['item_id', 'lineitem_item_id']);
-        const iId = pickCol(itemCols, ['item_id', 'id']);
-        const iName = pickCol(itemCols, ['item_name', 'name']);
-        const liQty = pickCol(liCols, ['quantity', 'lineitem_quantity', 'qty']);
-        const dCol = pickCol(txnCols, ['txn_date', 'date']);
-        const typeCol = pickCol(txnCols, ['txn_type', 'type']);
-        const refCol = pickCol(txnCols, ['txn_ref_number_char', 'txn_ref_number', 'ref_number']);
-        if (liTxn && tId && liQty && dCol) {
-          const itemJoin = (itemTbl && liItem && iId && iName)
-            ? `LEFT JOIN "${itemTbl}" it ON li."${liItem}" = it."${iId}"` : '';
-          const nameExpr = (itemTbl && liItem && iId && iName)
-            ? `it."${iName}"` : `'Vyapar Item'`;
-          stockOutRows = qAll(`
-            SELECT t."${dCol}" AS dt, ${nameExpr} AS item_name, li."${liQty}" AS qty,
-                   ${typeCol ? `t."${typeCol}"` : '1'} AS ttype,
-                   ${refCol ? `t."${refCol}"` : "''"} AS ref
-            FROM "${liTbl}" li
-            INNER JOIN "${txnTbl}" t ON li."${liTxn}" = t."${tId}"
-            ${itemJoin}
-            ORDER BY t."${dCol}" DESC
-            LIMIT 2000
-          `);
-        }
-      }
-
-      vdb.close();
-      return { tables, txnTbl, liTbl, itemTbl, salesRows, stockOutRows, inventoryItems };
-    }
-
-    function normalizeVyaparDate(val) {
-      if (!val) return todayStr();
-      const s = String(val).trim();
-      if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-      const num = Number(s);
-      if (!Number.isNaN(num) && num > 1000000000) {
-        const ms = num > 100000000000 ? num : num * 1000;
-        const d = new Date(ms);
-        if (!Number.isNaN(d.getTime())) {
-          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        }
-      }
-      return todayStr();
-    }
-
-    function openVyaparDbModal(mode = 'sales') {
-      const titleMap = {
-        sales: 'Direct Vyapar Sales Sync (.vyb / .vyp)',
-        stock: 'Direct Vyapar Stock Out Sync (.vyb / .vyp)',
-        inventory: 'Direct Vyapar Inventory Sync (.vyb / .vyp)'
-      };
-      const hintMap = {
-        sales: 'Imports cash sales as <strong>Daybook</strong> entries.',
-        stock: 'Imports sold line items as <strong>STOCK OUT</strong> entries.',
-        inventory: 'Updates your <strong>Inventory</strong> tab with live Vyapar items, stock qty, cost &amp; sale price.'
-      };
-      openModal(`
-        <div class="p-6 space-y-4">
-          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-            <div>
-              <h3 class="text-lg font-extrabold">${titleMap[mode] || titleMap.sales}</h3>
-              <p class="text-xs text-slate-500">Runs 100% locally inside your browser — ${hintMap[mode] || ''}</p>
-            </div>
-            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
-          </div>
-          <div class="bg-blue-50 border border-blue-200 rounded-xl p-4 text-xs text-blue-900 space-y-1">
-            <p class="font-bold">Supported Files:</p>
-            <p>• <strong>.vyb</strong> (Vyapar compressed backup zip) — auto-unzipped in browser</p>
-            <p>• <strong>.vyp</strong> (Direct Vyapar SQLite database)</p>
-          </div>
-          <div>
-            <label class="text-xs font-bold text-slate-600 block mb-1">Select Vyapar Backup File</label>
-            <input id="vyapar-file-input" type="file" accept=".vyb,.vyp,.db,.sqlite,.sqlite3,.zip" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50" />
-          </div>
-          <div id="vyapar-status" class="text-xs font-semibold text-slate-600"></div>
-          <div class="flex justify-end gap-2">
-            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
-            <button type="button" onclick="handleVyaparImport('${mode}')" class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold">Read &amp; Sync</button>
-          </div>
-        </div>
-      `, 'max-w-lg');
-    }
-
-    async function handleVyaparImport(mode) {
-      const inp = document.getElementById('vyapar-file-input');
-      const statusEl = document.getElementById('vyapar-status');
-      const file = inp?.files?.[0];
-      if (!file) { statusEl.textContent = 'Please select a .vyb or .vyp file first.'; return; }
-      statusEl.textContent = 'Reading Vyapar database locally...';
-      try {
-        const parsed = await parseVyaparFile(file);
-        if (mode === 'inventory') {
-          if (!parsed.inventoryItems.length) {
-            statusEl.textContent = `No items found. Tables detected: ${parsed.tables.slice(0, 8).join(', ')}`;
-            return;
-          }
-          if (!Array.isArray(db.inventory)) db.inventory = [];
-          const nowIso = new Date().toISOString();
-          let added = 0, updated = 0;
-          parsed.inventoryItems.forEach(vi => {
-            const idx = db.inventory.findIndex(x =>
-              (vi.vyaparId && String(x.vyaparId || '') === vi.vyaparId) ||
-              String(x.name || '').trim().toLowerCase() === vi.name.toLowerCase()
-            );
-            if (idx !== -1) {
-              db.inventory[idx] = {
-                ...db.inventory[idx],
-                vyaparId: vi.vyaparId || db.inventory[idx].vyaparId,
-                name: vi.name,
-                unit: vi.unit,
-                category: vi.category,
-                stockQty: vi.stockQty,
-                lowStockAt: vi.lowStockAt,
-                purchasePrice: vi.purchasePrice,
-                salePrice: vi.salePrice,
-                source: 'vyapar',
-                updatedAt: nowIso
-              };
-              updated++;
-            } else {
-              db.inventory.push({
-                id: uid('INV'),
-                vyaparId: vi.vyaparId,
-                name: vi.name,
-                unit: vi.unit,
-                category: vi.category,
-                stockQty: vi.stockQty,
-                lowStockAt: vi.lowStockAt,
-                purchasePrice: vi.purchasePrice,
-                salePrice: vi.salePrice,
-                source: 'vyapar',
-                updatedAt: nowIso
-              });
-              added++;
-            }
-          });
-          addLog('Inventory', 'VYAPAR_SYNC', `Synced ${parsed.inventoryItems.length} item(s) from ${file.name} (${added} added, ${updated} updated).`, true);
-          saveDB();
-          closeModal();
-          showToast(`Inventory synced: ${added} new, ${updated} updated!`, 'success');
-          renderActiveTab();
-          return;
-        }
-
-        if (mode === 'sales') {
-          const valid = parsed.salesRows.filter(r => Number(r.cash_amt || 0) > 0 && Number(r.ttype || 1) === 1);
-          if (!valid.length) { statusEl.textContent = `No cash sales found. Tables detected: ${parsed.tables.slice(0, 8).join(', ')}`; return; }
-          let added = 0;
-          const byDate = {};
-          valid.forEach(r => {
-            const dt = normalizeVyaparDate(r.dt);
-            byDate[dt] = (byDate[dt] || 0) + Number(r.cash_amt || 0);
-          });
-          Object.entries(byDate).forEach(([dt, total]) => {
-            const noteTag = `Vyapar Sync (${file.name})`;
-            if (db.daybookEntries.some(d => d.date === dt && String(d.notes || '').includes('Vyapar Sync'))) return;
-            const nowIso = new Date().toISOString();
-            db.daybookEntries.unshift({
-              id: uid('DBK'),
-              date: dt,
-              staffId: db.staff[0]?.id || 'STF-1',
-              staffName: 'Vyapar POS',
-              shift: 'Closing',
-              expectedCollection: total,
-              cashCounted: total,
-              digitalTotal: 0,
-              expenses: 0,
-              totalCollected: total,
-              variance: 0,
-              notes: noteTag,
-              denominations: {},
-              status: 'Approved',
-              adminNote: 'Direct Vyapar import',
-              processedBy: currentUser?.name || 'Admin',
-              processedAt: nowIso,
-              seenByStaff: true,
-              timestamp: nowIso,
-              updatedAt: nowIso
-            });
-            added++;
-          });
-          addLog('Cash Audit', 'VYAPAR_IMPORT', `Imported ${added} day(s) of cash sales from ${file.name}`, true);
-          closeModal();
-          showToast(`Imported ${added} day(s) of Vyapar cash sales!`, 'success');
-          renderActiveTab();
-        } else {
-          const valid = parsed.stockOutRows.filter(r => Number(r.qty || 0) > 0 && Number(r.ttype || 1) === 1);
-          if (!valid.length) { statusEl.textContent = `No sale line items found. Tables detected: ${parsed.tables.slice(0, 8).join(', ')}`; return; }
-          let added = 0;
-          valid.slice(0, 200).forEach(r => {
-            const dt = normalizeVyaparDate(r.dt);
-            const qty = Number(r.qty || 0);
-            const ref = r.ref ? `Vyapar #${r.ref}` : `Vyapar (${file.name})`;
-            if (db.stockMovements.some(m => m.date === dt && m.notes === ref && m.item === normalizeStockItemName(r.item_name || 'Vyapar Item'))) return;
-            db.stockMovements.unshift({
-              id: uid('STK'),
-              date: dt,
-              type: 'OUT',
-              shipmentId: null,
-              item: normalizeStockItemName(r.item_name || 'Vyapar Item'),
-              bags: 0,
-              kg: Number(qty.toFixed(2)),
-              notes: ref
-            });
-            added++;
-          });
-          addLog('Stock', 'VYAPAR_IMPORT', `Imported ${added} stock-out item(s) from ${file.name}`, true);
-          closeModal();
-          showToast(`Imported ${added} Vyapar stock-out entries!`, 'success');
-          renderActiveTab();
-        }
-      } catch (err) {
-        statusEl.textContent = `Error reading file: ${err.message || err}`;
-      }
-    }
-
     function renderBackupTab(container) {
-      const url = db.settings?.cloudSyncUrl || '';
-      const lastSync = db.settings?.lastSync ? new Date(db.settings.lastSync).toLocaleString() : 'Never';
-      const autoSync = db.settings?.autoSync !== false;
+      const lastSyncText = db.settings.lastSync ? new Date(db.settings.lastSync).toLocaleString() : 'Never';
+      const gasScriptSnippet = `function doGet() {
+  var props = PropertiesService.getScriptProperties();
+  var fileId = props.getProperty('BACKUP_FILE_ID');
+  var raw = null;
+  if (fileId) {
+    try { raw = DriveApp.getFileById(fileId).getBlob().getDataAsString(); } catch (err) {}
+  }
+  if (!raw) raw = props.getProperty('JR_STORE_DB') || '{}';
+  return ContentService.createTextOutput(raw).setMimeType(ContentService.MimeType.JSON);
+}
+
+function emptyDel() {
+  return {
+    staff: [], users: [], shipments: [], stockMovements: [], inventory: [],
+    cashAudits: [], daybookEntries: [], bonusValeHistory: [],
+    withdrawalRequests: [], absentRequests: [], offDutyNotices: [], announcements: [], logs: []
+  };
+}
+
+function normDelList(arr) {
+  var now = Date.now();
+  var maxAge = 180 * 24 * 60 * 60 * 1000;
+  var map = {};
+  (Array.isArray(arr) ? arr : []).forEach(function(e) {
+    if (!e) return;
+    var id = (typeof e === 'string') ? e : String(e.id || '');
+    if (!id) return;
+    var dt = (typeof e === 'string') ? new Date(now).toISOString() : (e.deletedAt || new Date(now).toISOString());
+    var ts = Date.parse(dt);
+    if (!isNaN(ts) && (now - ts) > maxAge) return;
+    map[id] = { id: id, deletedAt: dt };
+  });
+  return Object.keys(map).map(function(k) { return map[k]; }).slice(-500);
+}
+
+function mergeArr(base, inc, delSet) {
+  var map = {};
+  (Array.isArray(base) ? base : []).forEach(function(x) { if (x && x.id) map[String(x.id)] = x; });
+  (Array.isArray(inc) ? inc : []).forEach(function(x) { if (x && x.id) map[String(x.id)] = x; });
+  Object.keys(delSet || {}).forEach(function(id) { delete map[id]; });
+  return Object.keys(map).map(function(k) { return map[k]; });
+}
+
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var payload = JSON.parse(e.postData.contents);
+    var incoming = payload.data || payload;
+    var props = PropertiesService.getScriptProperties();
+    var fileId = props.getProperty('BACKUP_FILE_ID');
+    var existing = {};
+    if (fileId) {
+      try { existing = JSON.parse(DriveApp.getFileById(fileId).getBlob().getDataAsString() || '{}'); } catch (err) {}
+    }
+    var exData = existing.data || existing || {};
+    var exDel = exData.deletedIds || existing.deletedIds || emptyDel();
+    var inDel = incoming.deletedIds || emptyDel();
+    var mergedDel = emptyDel();
+    var delSets = {};
+    Object.keys(mergedDel).forEach(function(k) {
+      mergedDel[k] = normDelList((exDel[k] || []).concat(inDel[k] || []));
+      delSets[k] = {};
+      mergedDel[k].forEach(function(o) { delSets[k][String(o.id)] = true; });
+    });
+
+    var merged = Object.assign({}, exData, incoming);
+    ['staff','users','shipments','stockMovements','inventory','cashAudits','daybookEntries','bonusValeHistory','withdrawalRequests','absentRequests','offDutyNotices','announcements','logs'].forEach(function(k) {
+      merged[k] = mergeArr(exData[k], incoming[k], delSets[k]);
+    });
+    merged.logs = (merged.logs || []).slice(0, 250);
+    merged.deletedIds = mergedDel;
+
+    var finalPayload = { updatedAt: new Date().toISOString(), deletedIds: mergedDel, data: merged };
+    var body = JSON.stringify(finalPayload);
+    var fileName = 'JR_Store_Cloud_Backup.json';
+    if (fileId) {
+      try { DriveApp.getFileById(fileId).setContent(body); } catch (err) { fileId = null; }
+    }
+    if (!fileId) {
+      var files = DriveApp.getFilesByName(fileName);
+      var f = files.hasNext() ? files.next() : DriveApp.createFile(fileName, body, MimeType.PLAIN_TEXT);
+      if (files.hasNext()) f.setContent(body);
+      props.setProperty('BACKUP_FILE_ID', f.getId());
+    }
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, updatedAt: finalPayload.updatedAt, deletedIds: mergedDel })).setMimeType(ContentService.MimeType.JSON);
+  } finally {
+    lock.releaseLock();
+  }
+}`;
 
       container.innerHTML = `
         <div class="space-y-6">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div><h2 class="text-2xl font-extrabold text-slate-900">Backup, Export &amp; Auto Cloud Sync</h2><p class="text-sm text-slate-500">Every change auto-syncs to Google Sheets when connected (offline changes queue automatically).</p></div>
-            <span class="cloud-sync-badge"></span>
+          <div class="flex flex-wrap items-center justify-between gap-2"><div><h2 class="text-2xl font-extrabold text-slate-900">Backup, Restore &amp; Cloud Sync</h2><p class="text-sm text-slate-500">Syncs Inventory, Stock Movements, Daybook, Announcements, Cash Audits &amp; Payroll across devices.</p></div><span class="cloud-sync-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600">Idle</span></div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-3"><h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="download" class="w-5 h-5 text-emerald-600"></i> Export Local Backup (JSON)</h3><button onclick="exportBackupJSON()" class="w-full py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2"><i data-lucide="file-json" class="w-4 h-4"></i> Download Backup JSON</button></div>
+            <div class="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-3"><h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="upload" class="w-5 h-5 text-blue-600"></i> Import Local Backup (JSON)</h3><label class="block w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold text-center cursor-pointer">Choose JSON File to Restore<input type="file" accept=".json" class="hidden" onchange="importBackupJSON(event)" /></label></div>
           </div>
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
-              <div class="flex items-center gap-3"><div class="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center"><i data-lucide="hard-drive-download" class="w-5 h-5"></i></div><div><h3 class="font-bold text-slate-800">Local JSON Backup</h3><p class="text-xs text-slate-500">Export or restore all data.</p></div></div>
-              <div class="flex flex-wrap gap-2">
-                <button onclick="exportBackupJSON()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2"><i data-lucide="download" class="w-4 h-4"></i> Export Backup JSON</button>
-                <label class="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-sm font-bold flex items-center gap-2 cursor-pointer"><i data-lucide="upload" class="w-4 h-4"></i> Import JSON<input type="file" accept=".json" onchange="importBackupJSON(event)" class="hidden" /></label>
-              </div>
-            </div>
-            <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
-              <div class="flex items-center gap-3"><div class="w-10 h-10 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center"><i data-lucide="cloud" class="w-5 h-5"></i></div><div><h3 class="font-bold text-slate-800">Google Sheets Auto-Sync</h3><p class="text-xs text-slate-500">Last synced: <strong class="cloud-last-sync-text">${escapeHtml(lastSync)}</strong></p></div></div>
-              <div>
-                <label class="text-xs font-bold text-slate-600">Google Apps Script Web App URL</label>
-                <div class="relative mt-1"><input id="cloud-url" type="password" value="${escapeHtml(url)}" placeholder="https://script.google.com/macros/s/.../exec" class="w-full pl-3 pr-10 py-2 rounded-xl border border-slate-200 text-xs font-mono" /><button type="button" onclick="togglePasswordInput('cloud-url', this)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-emerald-700"><i data-lucide="eye" class="w-4 h-4"></i></button></div>
-              </div>
-              <label class="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer"><input id="cloud-auto-toggle" type="checkbox" ${autoSync ? 'checked' : ''} onchange="toggleAutoSync(this.checked)" class="rounded border-slate-300 text-emerald-600" /> Auto-Sync on every movement / change</label>
-              <div class="flex flex-wrap gap-2">
-                <button onclick="saveCloudUrl()" class="px-3.5 py-2 bg-slate-800 text-white rounded-xl text-xs font-bold">Save URL</button>
-                <button onclick="syncPushToCloud()" class="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold">Push Now</button>
-                <button onclick="syncPullFromCloud()" class="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold">Pull &amp; Merge</button>
-              </div>
-            </div>
+          <div class="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="cloud" class="w-5 h-5 text-indigo-600"></i> Google Apps Script Auto Cloud Sync</h3><span class="text-xs text-slate-500">Last synced: <strong class="cloud-last-sync-text">${escapeHtml(lastSyncText)}</strong></span></div>
+            <input id="cloud-url-input" type="url" value="${escapeHtml(db.settings.cloudSyncUrl || '')}" placeholder="https://script.google.com/macros/s/YOUR_DEPLOY_ID/exec" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
+            <div class="flex flex-wrap gap-2"><button onclick="saveCloudUrl()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Save URL</button><button onclick="cloudPush()" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold">Push to Cloud</button><button onclick="cloudPull()" class="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-bold">Pull from Cloud</button><button onclick="copyGasScript()" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold border border-slate-200">Copy GAS Script</button></div>
+            <pre id="gas-script-code" class="bg-slate-900 text-emerald-300 text-[11px] p-4 rounded-xl overflow-x-auto max-h-56">${escapeHtml(gasScriptSnippet)}</pre>
           </div>
-          <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-3">
-            <h3 class="font-bold text-slate-800">Export CSV Reports</h3>
-            <div class="flex flex-wrap gap-2">
-              <button onclick="exportShipmentsCSV()" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-bold">Shipments CSV</button>
-              <button onclick="exportPayrollCSV()" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-bold">Payroll CSV (${payrollStart} to ${payrollEnd})</button>
-              <button onclick="exportAuditLogsCSV()" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-bold">Audit Logs CSV</button>
-            </div>
-          </div>
-          <div class="bg-red-50 rounded-2xl border border-red-200 p-5 flex flex-wrap items-center justify-between gap-3">
-            <div><h3 class="font-bold text-red-900 text-sm">Danger Zone</h3><p class="text-xs text-red-700">Reset all local data back to default sample records.</p></div>
-            <button onclick="resetAllData()" class="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold">Reset to Defaults</button>
-          </div>
+          <div class="bg-red-50 rounded-2xl p-5 border border-red-200 flex flex-wrap items-center justify-between gap-3"><div><h3 class="font-bold text-red-900 text-sm">Reset Demo Data</h3></div><button onclick="resetAllData()" class="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold">Reset Store Data</button></div>
         </div>
       `;
     }
 
     function exportBackupJSON() {
       const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `jr_veg_spices_backup_${todayStr()}.json`; a.click(); URL.revokeObjectURL(a.href);
-      addLog('Backup', 'EXPORT_JSON', 'Exported full JSON backup.');
-      showToast('Backup JSON exported!', 'success');
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = `JR_VegSpices_Backup_${todayStr()}.json`; a.click(); URL.revokeObjectURL(url);
+      addLog('Backup', 'EXPORT', 'Exported local JSON backup.');
+      showToast('Backup JSON downloaded!', 'success');
     }
 
     function importBackupJSON(event) {
@@ -4459,86 +4155,384 @@
       reader.onload = (e) => {
         try {
           const parsed = JSON.parse(e.target.result);
-          if (!parsed.staff || !parsed.users) return showToast('Invalid backup JSON format.', 'error');
+          if (!parsed.staff || !parsed.users) return showToast('Invalid backup file format.', 'error');
           db = normalizeSchema(parsed);
-          addLog('Backup', 'IMPORT_JSON', `Imported JSON backup from ${file.name}`);
-          saveDB(); showToast('Backup restored successfully!', 'success'); renderActiveTab();
-        } catch (_) { showToast('Could not parse JSON file.', 'error'); }
+          saveDB();
+          addLog('Backup', 'IMPORT', `Restored backup from ${file.name}`);
+          showToast('Backup restored successfully!', 'success');
+          renderApp();
+        } catch { showToast('Failed to parse JSON file.', 'error'); }
       };
       reader.readAsText(file);
     }
 
     function saveCloudUrl() {
-      db.settings.cloudSyncUrl = document.getElementById('cloud-url').value.trim();
+      db.settings.cloudSyncUrl = document.getElementById('cloud-url-input').value.trim();
       saveDB(true); showToast('Cloud Sync URL saved!', 'success');
-      if (db.settings.cloudSyncUrl && db.settings.autoSync !== false) pushToCloudNow('url_saved');
+      if (db.settings.cloudSyncUrl) pushToCloudNow('manual');
     }
 
-    function toggleAutoSync(enabled) {
-      db.settings.autoSync = Boolean(enabled);
-      saveDB(true); showToast(enabled ? 'Auto-Sync enabled!' : 'Auto-Sync paused.', 'info');
-    }
-
-    async function syncPushToCloud() {
-      const url = document.getElementById('cloud-url').value.trim();
-      if (!url) return showToast('Enter your Google Apps Script URL first.', 'error');
-      db.settings.cloudSyncUrl = url; saveDB(true);
-      const ok = await pushToCloudNow('manual');
-      if (ok) { showToast('Successfully synced to Google Sheets!', 'success'); renderActiveTab(); }
-      else showToast('Sync failed — check URL or internet connection.', 'error');
-    }
-
-    async function syncPullFromCloud() {
-      const url = document.getElementById('cloud-url').value.trim();
-      if (!url) return showToast('Enter your Google Apps Script URL first.', 'error');
+    async function cloudPush() {
+      const url = (document.getElementById('cloud-url-input')?.value || db.settings.cloudSyncUrl || '').trim();
+      if (!url) return showToast('Please enter your Google Apps Script Web App URL.', 'error');
       db.settings.cloudSyncUrl = url;
-      showToast('Pulling latest data from Google Sheets...', 'info');
+      const ok = await pushToCloudNow('manual');
+      if (ok) { showToast('Cloud backup pushed & synced!', 'success'); renderActiveTab(); }
+      else showToast('Cloud push failed (queued offline). Check URL/deployment.', 'error');
+    }
+
+    async function cloudPull() {
+      const url = (document.getElementById('cloud-url-input')?.value || db.settings.cloudSyncUrl || '').trim();
+      if (!url) return showToast('Please enter your Google Apps Script Web App URL.', 'error');
       try {
+        updateSyncStatusUI('syncing');
         const res = await fetch(`${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`, { cache: 'no-store' });
         const raw = await res.json();
         const remote = raw?.data && Array.isArray(raw.data.staff) ? raw.data : raw;
-        if (remote && Array.isArray(remote.staff) && Array.isArray(remote.users)) {
-          const syncIso = raw?.updatedAt || new Date().toISOString();
-          db = mergeClientWithRemote(db, remote, url, db.settings.autoSync !== false, syncIso, raw?.deletedIds);
-          saveDB(true); updateSyncStatusUI('synced'); showToast('Pulled & merged from Google Sheets!', 'success'); renderActiveTab();
-        } else showToast('No valid remote data found yet.', 'warning');
-      } catch (_) { showToast('Pull failed — verify Web App deployment access.', 'error'); }
+        if (!remote || !Array.isArray(remote.staff) || !Array.isArray(remote.users)) { updateSyncStatusUI('idle'); return showToast('No valid backup found in cloud.', 'warning'); }
+        db = mergeClientWithRemote(db, remote, url, db.settings.autoSync, raw?.updatedAt || new Date().toISOString(), raw?.deletedIds);
+        saveDB(true);
+        addLog('Cloud Sync', 'PULL', 'Pulled & merged cloud backup (deletions respected via tombstones).');
+        showToast('Pulled & merged latest data from cloud!', 'success');
+        renderApp();
+      } catch { updateSyncStatusUI('offline'); showToast('Cloud pull failed.', 'error'); }
     }
 
-    function exportShipmentsCSV() {
-      const headers = ['ID', 'Date', 'Ref', 'Mode', 'Item', 'Qty Bags', 'kg/Bag', 'Total kg', 'Price/kg', 'Base', 'Alloc Exp', 'Landed/kg', 'Landed/Bag', 'Total Landed'];
-      const rows = [];
-      db.shipments.forEach(s => { const c = calcShipment(s); c.items.forEach(it => rows.push([s.id, s.date, s.ref, s.mode, it.item, it.quantity, it.kgPerBag, it.itemKg, it.pricePerKg, it.itemBase.toFixed(2), it.allocatedExp.toFixed(2), it.landedPerKg.toFixed(2), it.landedPerBag.toFixed(2), it.itemTotalLanded.toFixed(2)].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))); });
-      const blob = new Blob([[headers.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `jr_shipments_${todayStr()}.csv`; a.click(); URL.revokeObjectURL(a.href);
-      showToast('Shipments CSV exported!', 'success');
-    }
-
-    function exportPayrollCSV() {
-      const headers = ['Staff', 'Daily Rate', 'Present', 'Half Day', 'Absent', 'Gross Pay', 'Bonus', 'Vale', 'Net Pay'];
-      const rows = db.staff.map(s => { const p = calcStaffPayroll(s, payrollStart, payrollEnd); return [s.name, p.rate, p.presentDays, p.halfDays, p.absentDays, p.grossPay.toFixed(2), p.totalBonus.toFixed(2), p.totalVale.toFixed(2), p.netPay.toFixed(2)].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','); });
-      const blob = new Blob([[headers.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `jr_payroll_${payrollStart}_to_${payrollEnd}.csv`; a.click(); URL.revokeObjectURL(a.href);
-      showToast('Payroll CSV exported!', 'success');
+    function copyGasScript() {
+      const text = document.getElementById('gas-script-code')?.textContent || '';
+      navigator.clipboard.writeText(text).then(() => showToast('Google Apps Script copied!', 'success')).catch(() => showToast('Please copy manually.', 'warning'));
     }
 
     function resetAllData() {
-      openConfirmModal(
-        'Reset All Local Data?',
-        'This will replace your local browser data with the default sample records. Export a JSON backup first if you want to keep anything.',
-        () => {
-          localStorage.removeItem(STORE_KEY);
-          loadDB();
-          showToast('Reset to defaults.', 'info');
-          renderApp();
-        },
-        'Reset Data'
-      );
+      openConfirmModal('Reset All Store Data?', 'This will overwrite your current local store data with the initial sample dataset.', () => {
+        const prevUrl = db.settings?.cloudSyncUrl || '';
+        db = getInitialData();
+        db.settings.cloudSyncUrl = prevUrl;
+        saveDB(true);
+        showToast('Reset to default sample data.', 'info');
+        renderApp();
+      }, 'Reset Data');
     }
 
-    loadDB();
-    startAutoSyncListeners();
-    renderLogin();
+    // ------------------------------------------------------------------
+    // DIRECT VYAPAR (.vyb / .vyp SQLite) PARSER & MODAL
+    // ------------------------------------------------------------------
+    let SQL_ENGINE = null;
+    async function ensureSqlJs() {
+      if (SQL_ENGINE) return SQL_ENGINE;
+      if (typeof initSqlJs !== 'function') throw new Error('SQLite library not loaded.');
+      SQL_ENGINE = await initSqlJs({
+        locateFile: f => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${f}`
+      });
+      return SQL_ENGINE;
+    }
+
+    async function extractVyaparSqliteBytes(file) {
+      const buf = await file.arrayBuffer();
+      const u8 = new Uint8Array(buf);
+      const isZip = u8.length >= 2 && u8[0] === 0x50 && u8[1] === 0x4B;
+      if (!isZip) return u8;
+
+      if (typeof JSZip === 'undefined') throw new Error('JSZip not loaded.');
+      const zip = await JSZip.loadAsync(buf);
+      const entries = Object.keys(zip.files).filter(k => !zip.files[k].dir);
+      const preferred = entries.find(k => /\.(vyp|db|sqlite|sqlite3)$/i.test(k))
+        || entries.find(k => !/\.(txt|json|xml|png|jpg|jpeg|pdf)$/i.test(k))
+        || entries[0];
+      if (!preferred) throw new Error('No database file found inside the .vyb backup.');
+      return await zip.files[preferred].async('uint8array');
+    }
+
+    function sqlQueryRows(sqldb, query) {
+      try {
+        const res = sqldb.exec(query);
+        if (!res || !res.length) return [];
+        const { columns, values } = res[0];
+        return values.map(row => {
+          const obj = {};
+          columns.forEach((c, i) => { obj[c] = row[i]; });
+          return obj;
+        });
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function parseVyaparDate(val) {
+      if (val === null || val === undefined || val === '') return todayStr();
+      const num = Number(val);
+      if (Number.isFinite(num) && num > 1000000000) {
+        const ms = num > 100000000000 ? num : num * 1000;
+        const d = new Date(ms);
+        if (!Number.isNaN(d.getTime())) {
+          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        }
+      }
+      const s = String(val).trim();
+      if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+      const m = s.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
+      if (m) {
+        const y = m[3].length === 2 ? `20${m[3]}` : m[3];
+        return `${y}-${String(m[1]).padStart(2, '0')}-${String(m[2]).padStart(2, '0')}`;
+      }
+      const d = new Date(s);
+      if (!Number.isNaN(d.getTime())) {
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      }
+      return todayStr();
+    }
+
+    function parseVyaparUnitFromQty(rawQty) {
+      return Number(rawQty || 0);
+    }
+
+    async function handleVyaparImport(mode) {
+      const inp = document.getElementById('vyapar-file-input');
+      const statusEl = document.getElementById('vyapar-import-status');
+      const file = inp?.files?.[0];
+      if (!file) {
+        if (statusEl) statusEl.textContent = 'Please select a .vyb or .vyp file first.';
+        return;
+      }
+
+      if (statusEl) {
+        statusEl.className = 'text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 rounded-xl p-3';
+        statusEl.textContent = 'Reading Vyapar backup locally in browser...';
+      }
+
+      try {
+        const [SQL, dbBytes] = await Promise.all([ensureSqlJs(), extractVyaparSqliteBytes(file)]);
+        const sqldb = new SQL.Database(dbBytes);
+        const tables = sqlQueryRows(sqldb, "SELECT name FROM sqlite_master WHERE type='table'").map(r => r.name);
+        const hasTable = (name) => tables.some(t => t.toLowerCase() === name.toLowerCase());
+        const findTable = (names) => tables.find(t => names.some(n => t.toLowerCase() === n.toLowerCase()));
+
+        const itemsTbl = findTable(['kb_items', 'items', 'item_master']);
+        const lineTbl = findTable(['kb_lineitems', 'lineitems', 'transaction_items']);
+        const txnTbl = findTable(['kb_transactions', 'transactions', 'invoices']);
+        const unitTbl = findTable(['kb_item_units', 'units']);
+        const catTbl = findTable(['kb_item_categories', 'item_categories']);
+
+        const unitMap = {};
+        if (unitTbl) {
+          sqlQueryRows(sqldb, `SELECT * FROM "${unitTbl}"`).forEach(u => {
+            const id = u.unit_id ?? u.id;
+            const label = u.unit_short_name || u.unit_name || u.short_name || u.name || 'pcs';
+            if (id !== undefined) unitMap[String(id)] = String(label);
+          });
+        }
+        const catMap = {};
+        if (catTbl) {
+          sqlQueryRows(sqldb, `SELECT * FROM "${catTbl}"`).forEach(c => {
+            const id = c.item_category_id ?? c.category_id ?? c.id;
+            const name = c.item_category_name || c.category_name || c.name || '';
+            if (id !== undefined && name) catMap[String(id)] = String(name);
+          });
+        }
+
+        if (mode === 'inventory') {
+          if (!itemsTbl) throw new Error('Could not find items table (kb_items) in this Vyapar file.');
+          const rows = sqlQueryRows(sqldb, `SELECT * FROM "${itemsTbl}"`);
+          if (!Array.isArray(db.inventory)) db.inventory = [];
+          const nowIso = new Date().toISOString();
+          let added = 0, updated = 0;
+
+          rows.forEach(r => {
+            const name = String(r.item_name ?? r.name ?? '').trim();
+            if (!name) return;
+            const vyaparId = String(r.item_id ?? r.id ?? name);
+            const qty = Number(r.item_stock_quantity ?? r.stock_quantity ?? r.opening_stock ?? r.quantity ?? 0);
+            const low = Number(r.item_min_stock_to_maintain ?? r.min_stock ?? 10);
+            const purchasePrice = Number(r.item_purchase_unit_price ?? r.purchase_price ?? 0);
+            const salePrice = Number(r.item_sale_unit_price ?? r.sale_price ?? 0);
+            const unitId = r.item_base_unit_id ?? r.base_unit_id ?? r.unit_id;
+            const unit = unitMap[String(unitId)] || String(r.item_unit || r.unit || 'pcs');
+            const catId = r.item_category_id ?? r.category_id;
+            const category = catMap[String(catId)] || String(r.category_name || 'General');
+
+            const idx = db.inventory.findIndex(x => String(x.vyaparId || '') === vyaparId || String(x.name || '').toLowerCase() === name.toLowerCase());
+            const rec = {
+              id: idx !== -1 ? db.inventory[idx].id : `INV-VYP-${vyaparId}`,
+              vyaparId,
+              name,
+              unit,
+              stockQty: Number.isFinite(qty) ? qty : 0,
+              lowStockAt: Number.isFinite(low) ? low : 10,
+              purchasePrice: Number.isFinite(purchasePrice) ? purchasePrice : 0,
+              salePrice: Number.isFinite(salePrice) ? salePrice : 0,
+              category,
+              source: 'vyapar',
+              updatedAt: nowIso
+            };
+            if (idx !== -1) { db.inventory[idx] = { ...db.inventory[idx], ...rec }; updated++; }
+            else { db.inventory.push(rec); added++; }
+          });
+
+          addLog('Inventory', 'VYAPAR_SYNC', `Synced ${rows.length} item(s) from ${file.name} (${added} added, ${updated} updated).`, true);
+          saveDB();
+          sqldb.close();
+          closeModal();
+          showToast(`Inventory synced! ${added} added, ${updated} updated.`, 'success');
+          switchTab('inventory');
+          return;
+        }
+
+        if (mode === 'sales') {
+          if (!txnTbl) throw new Error('Could not find transactions table (kb_transactions) in this Vyapar file.');
+          const rows = sqlQueryRows(sqldb, `SELECT * FROM "${txnTbl}"`);
+          const nowIso = new Date().toISOString();
+          const byDate = {};
+          rows.forEach(r => {
+            const tType = Number(r.txn_type ?? r.type ?? 0);
+            if (tType !== 1 && tType !== 0) return;
+            const dt = parseVyaparDate(r.txn_date ?? r.date ?? r.txn_date_created);
+            const cash = Number(r.txn_cash_amount ?? r.cash_amount ?? r.paid_amount ?? 0);
+            const total = Number(r.txn_amount ?? r.amount ?? r.total_amount ?? cash);
+            if (!byDate[dt]) byDate[dt] = { cash: 0, total: 0, count: 0 };
+            byDate[dt].cash += cash > 0 ? cash : total;
+            byDate[dt].total += total;
+            byDate[dt].count++;
+          });
+
+          let added = 0;
+          Object.keys(byDate).forEach(dt => {
+            const info = byDate[dt];
+            const id = `DBK-VYP-${dt}`;
+            if ((db.daybookEntries || []).some(d => String(d.id) === id)) return;
+            const rec = {
+              id,
+              date: dt,
+              staffId: currentUser?.staffId || (db.staff[0]?.id || 'STF-1'),
+              staffName: 'Vyapar Import',
+              shift: 'Closing',
+              expectedCollection: info.total,
+              cashCounted: info.cash,
+              digitalTotal: Math.max(0, info.total - info.cash),
+              expenses: 0,
+              totalCollected: info.total,
+              variance: 0,
+              notes: `Imported ${info.count} sale txn(s) from ${file.name}`,
+              denominations: {},
+              status: 'Approved',
+              adminNote: 'Vyapar sales import',
+              processedBy: currentUser?.name || 'Admin',
+              processedAt: nowIso,
+              seenByStaff: true,
+              timestamp: nowIso,
+              updatedAt: nowIso
+            };
+            db.daybookEntries.unshift(rec);
+            syncDaybookToCashAudit(rec);
+            added++;
+          });
+
+          addLog('Cash Audit', 'VYAPAR_SALES', `Imported ${added} daily sales summary(ies) from ${file.name}.`, true);
+          saveDB();
+          sqldb.close();
+          closeModal();
+          showToast(`Imported ${added} daily sales entry(ies) from Vyapar!`, 'success');
+          switchTab('daybook');
+          return;
+        }
+
+        if (mode === 'stock') {
+          if (!lineTbl) throw new Error('Could not find line items table (kb_lineitems) in this Vyapar file.');
+          const itemMap = {};
+          if (itemsTbl) {
+            sqlQueryRows(sqldb, `SELECT * FROM "${itemsTbl}"`).forEach(r => {
+              itemMap[String(r.item_id ?? r.id)] = String(r.item_name ?? r.name ?? 'Item');
+            });
+          }
+          const txnMap = {};
+          if (txnTbl) {
+            sqlQueryRows(sqldb, `SELECT * FROM "${txnTbl}"`).forEach(r => {
+              txnMap[String(r.txn_id ?? r.id)] = {
+                type: Number(r.txn_type ?? r.type ?? 0),
+                date: parseVyaparDate(r.txn_date ?? r.date ?? r.txn_date_created),
+                ref: String(r.txn_ref_number_char ?? r.txn_ref_no ?? r.txn_id ?? '')
+              };
+            });
+          }
+          const lines = sqlQueryRows(sqldb, `SELECT * FROM "${lineTbl}"`);
+          let added = 0;
+          lines.forEach(l => {
+            const txn = txnMap[String(l.lineitem_txn_id ?? l.txn_id ?? '')];
+            if (!txn || txn.type !== 1) return;
+            const qty = parseVyaparUnitFromQty(l.quantity ?? l.lineitem_quantity ?? 0);
+            if (qty <= 0) return;
+            const lineId = `STK-VYP-${l.lineitem_id ?? l.id ?? `${txn.date}-${added}`}`;
+            if ((db.stockMovements || []).some(m => String(m.id) === lineId)) return;
+            const name = normalizeStockItemName(itemMap[String(l.item_id ?? l.lineitem_item_id ?? '')] || l.item_name || 'Item');
+            const moveRec = {
+              id: lineId,
+              date: txn.date,
+              type: 'OUT',
+              shipmentId: null,
+              item: name,
+              bags: 0,
+              kg: qty,
+              notes: `Vyapar Sale ${txn.ref ? `#${txn.ref}` : ''} (${file.name})`
+            };
+            db.stockMovements.unshift(moveRec);
+            applyStockMovementToInventory(moveRec, false);
+            added++;
+          });
+
+          addLog('Stock', 'VYAPAR_STOCK_OUT', `Synced ${added} Stock Out line(s) from ${file.name} & updated Inventory.`, true);
+          saveDB();
+          sqldb.close();
+          closeModal();
+          showToast(`Synced ${added} Stock Out item(s) & updated Inventory!`, 'success');
+          switchTab('stock');
+        }
+      } catch (err) {
+        console.error('Vyapar import error:', err);
+        if (statusEl) {
+          statusEl.className = 'text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3';
+          statusEl.textContent = `Import failed: ${err.message || 'Unrecognized Vyapar database format.'}`;
+        }
+      }
+    }
+
+    function openVyaparDbModal(mode = 'inventory') {
+      const cfg = {
+        inventory: { title: 'Sync Inventory (.vyp / .vyb)', desc: 'Reads kb_items locally in your browser and updates your Inventory tab stock quantities, cost, and sale prices.', btn: 'Sync Inventory Now' },
+        sales: { title: 'Import Vyapar Sales (.vyb / .vyp)', desc: 'Reads daily sales totals locally in your browser and creates approved Daybook & Cash Audit entries.', btn: 'Import Daily Sales' },
+        stock: { title: 'Direct Vyapar Stock Out Sync', desc: 'Reads sold item quantities from your .vyb/.vyp backup, logs them as Stock OUT, and auto-deducts from Inventory.', btn: 'Sync Stock Out Now' }
+      }[mode] || { title: 'Vyapar Database Sync', desc: 'Select your .vyb or .vyp backup file.', btn: 'Run Sync' };
+
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 class="text-lg font-extrabold text-slate-900">${escapeHtml(cfg.title)}</h3>
+              <p class="text-xs text-slate-500">100% local in browser — your file is never uploaded to any external server.</p>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <p class="text-sm text-slate-600 leading-relaxed">${escapeHtml(cfg.desc)}</p>
+          <div class="bg-slate-50 border-2 border-dashed border-blue-300 rounded-2xl p-5 text-center space-y-2">
+            <input id="vyapar-file-input" type="file" accept=".vyb,.vyp,.db,.sqlite,.sqlite3" class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-600 file:text-white hover:file:bg-blue-700 cursor-pointer" />
+            <p class="text-[11px] text-slate-400">Supports Vyapar backup files (.vyb, .vyp) and raw SQLite files.</p>
+          </div>
+          <div id="vyapar-import-status" class="text-xs text-slate-500"></div>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
+            <button type="button" onclick="handleVyaparImport('${mode}')" class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold inline-flex items-center gap-1.5">
+              <i data-lucide="database" class="w-4 h-4"></i> ${escapeHtml(cfg.btn)}
+            </button>
+          </div>
+        </div>
+      `, 'max-w-lg');
+    }
+
+    function initApp() {
+      loadDB();
+      startAutoSyncListeners();
+      renderApp();
+    }
+
+    document.addEventListener('DOMContentLoaded', initApp);
   </script>
 </body>
 </html>
