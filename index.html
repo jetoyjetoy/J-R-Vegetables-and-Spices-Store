@@ -695,6 +695,8 @@
     let orderTypeFilter = 'ALL';
     let orderStatusFilter = 'ALL';
     let staffActiveTab = 'home';
+    let ordersSubTab = 'active'; // 'active' | 'history'
+    let staffOrdersSubTab = 'active'; // 'active' | 'history'
 
     function switchStaffTab(tab) {
       staffActiveTab = tab;
@@ -2961,7 +2963,7 @@
 
           ${(() => {
             const dashOrders = (db.orders || [])
-              .filter(o => o.scheduleDate === dashboardDate || (o.status !== 'Completed' && o.status !== 'Cancelled'))
+              .filter(o => o.status !== 'Completed' && o.status !== 'Cancelled')
               .slice()
               .sort((a, b) => String(a.scheduleDate || '').localeCompare(String(b.scheduleDate || '')) || String(a.scheduleTime || '').localeCompare(String(b.scheduleTime || '')));
             if (dashOrders.length === 0) return '';
@@ -3422,11 +3424,60 @@
                 ` : ''}
 
                 ${staffActiveTab === 'orders' ? `
-                  ${staffOrdersBadge === 0 ? `
+                  ${(() => {
+                    const myHistoryOrders = (db.orders || [])
+                      .filter(o => o.status === 'Completed' || o.status === 'Cancelled')
+                      .filter(o => isOrderAssignedToStaff(o, staff.id))
+                      .slice()
+                      .sort((a, b) => Date.parse(b.completedAt || b.updatedAt || b.timestamp || 0) - Date.parse(a.completedAt || a.updatedAt || a.timestamp || 0));
+                    return `
+                      <div class="inline-flex p-1 rounded-2xl bg-slate-200/70 gap-1">
+                        <button type="button" onclick="staffOrdersSubTab='active'; renderStaffDashboard();" class="px-4 py-2 rounded-xl text-xs font-black inline-flex items-center gap-1.5 transition ${staffOrdersSubTab === 'active' ? 'bg-white text-emerald-800 shadow-sm' : 'text-slate-600'}">
+                          <i data-lucide="truck" class="w-3.5 h-3.5"></i> Active (${staffOrdersBadge})
+                        </button>
+                        <button type="button" onclick="staffOrdersSubTab='history'; renderStaffDashboard();" class="px-4 py-2 rounded-xl text-xs font-black inline-flex items-center gap-1.5 transition ${staffOrdersSubTab === 'history' ? 'bg-white text-emerald-800 shadow-sm' : 'text-slate-600'}">
+                          <i data-lucide="history" class="w-3.5 h-3.5"></i> Order History (${myHistoryOrders.length})
+                        </button>
+                      </div>
+                      ${staffOrdersSubTab === 'history' ? (
+                        myHistoryOrders.length === 0 ? `
+                          <div class="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
+                            <i data-lucide="history" class="w-8 h-8 text-slate-300 mx-auto"></i>
+                            <p class="text-sm font-bold text-slate-600">No completed orders in your history yet.</p>
+                          </div>
+                        ` : `
+                          <div class="space-y-3">
+                            ${myHistoryOrders.map(o => {
+                              const when = o.completedAt ? new Date(o.completedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+                              return `
+                                <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-2">
+                                  <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                      <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${o.type === 'Delivery' ? 'bg-indigo-100 text-indigo-800' : 'bg-teal-100 text-teal-800'}">${escapeHtml(o.type)}</span>
+                                      ${orderStatusBadgeHtml(o.status, o.type)}
+                                      <span class="text-xs font-bold text-slate-500">${escapeHtml(o.scheduleDate)}${o.scheduleTime ? ' • ' + escapeHtml(formatTime12Hr(o.scheduleTime)) : ''}</span>
+                                    </div>
+                                    ${Number(o.amount || 0) > 0 ? `<span class="text-xs font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg">${formatPHP(o.amount)}</span>` : ''}
+                                  </div>
+                                  <p class="text-sm font-extrabold text-slate-900">${escapeHtml(o.customerName)}</p>
+                                  ${renderOrderItemsListHtml(o, true)}
+                                  <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                                    ${o.completedBy ? `<span class="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">Confirmed by ${escapeHtml(o.completedBy)}${when ? ' • ' + when : ''}</span>` : ''}
+                                    ${o.dispatchedBy ? `<span class="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 font-bold">Delivered by ${escapeHtml(o.dispatchedBy)}</span>` : ''}
+                                  </div>
+                                </div>
+                              `;
+                            }).join('')}
+                          </div>
+                        `
+                      ) : ''}
+                    `;
+                  })()}
+                  ${staffOrdersSubTab === 'active' ? (staffOrdersBadge === 0 ? `
                     <div class="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
                       <i data-lucide="truck" class="w-8 h-8 text-slate-300 mx-auto"></i>
                       <p class="text-sm font-bold text-slate-600">No active delivery or pick-up orders right now.</p>
-                      <p class="text-xs text-slate-400">New scheduled orders will pop up automatically.</p>
+                      <p class="text-xs text-slate-400">Completed orders move automatically to Order History.</p>
                     </div>
                   ` : `
                                 ${(() => {
@@ -3495,7 +3546,7 @@
               `;
             })()}
 
-                  `}
+                  `) : ''}
                 ` : ''}
 
                 ${staffActiveTab === 'daybook' ? `
@@ -6220,24 +6271,31 @@
 
     function renderOrdersTab(container) {
       const allOrders = Array.isArray(db.orders) ? db.orders : [];
-      const filtered = allOrders
+      const isHistView = ordersSubTab === 'history';
+      const activeTotalCount = allOrders.filter(o => o.status !== 'Completed' && o.status !== 'Cancelled').length;
+      const historyTotalCount = allOrders.filter(o => o.status === 'Completed' || o.status === 'Cancelled').length;
+      const basePool = allOrders.filter(o => isHistView
+        ? (o.status === 'Completed' || o.status === 'Cancelled')
+        : (o.status !== 'Completed' && o.status !== 'Cancelled')
+      );
+      const filtered = basePool
         .filter(o => {
           const md = !orderDateFilter || o.scheduleDate === orderDateFilter;
           const mt = orderTypeFilter === 'ALL' || o.type === orderTypeFilter;
-          const ms = orderStatusFilter === 'ALL'
-            ? true
-            : (orderStatusFilter === 'ACTIVE'
-              ? (o.status !== 'Completed' && o.status !== 'Cancelled')
-              : o.status === orderStatusFilter);
+          const ms = orderStatusFilter === 'ALL' || orderStatusFilter === 'ACTIVE' ? true : o.status === orderStatusFilter;
           return md && mt && ms;
         })
         .slice()
-        .sort((a, b) => String(a.scheduleDate || '').localeCompare(String(b.scheduleDate || '')) || String(a.scheduleTime || '').localeCompare(String(b.scheduleTime || '')));
+        .sort((a, b) => isHistView
+          ? (Date.parse(b.completedAt || b.updatedAt || b.timestamp || 0) - Date.parse(a.completedAt || a.updatedAt || a.timestamp || 0))
+          : (String(a.scheduleDate || '').localeCompare(String(b.scheduleDate || '')) || String(a.scheduleTime || '').localeCompare(String(b.scheduleTime || '')))
+        );
 
-      const scheduledCount = filtered.filter(o => o.status === 'Scheduled').length;
-      const onDeliveryCount = filtered.filter(o => o.status === 'On Delivery').length;
-      const pickupComingCount = filtered.filter(o => o.status === 'Pick-up is Coming').length;
-      const completedCount = filtered.filter(o => o.status === 'Completed').length;
+      const scheduledCount = allOrders.filter(o => o.status === 'Scheduled').length;
+      const onDeliveryCount = allOrders.filter(o => o.status === 'On Delivery').length;
+      const pickupComingCount = allOrders.filter(o => o.status === 'Pick-up is Coming').length;
+      const completedCount = allOrders.filter(o => o.status === 'Completed').length;
+      const historySalesTotal = filtered.filter(o => o.status === 'Completed').reduce((s, o) => s + Number(o.amount || 0), 0);
 
       container.innerHTML = `
         <div class="space-y-6">
@@ -6254,6 +6312,20 @@
                 <i data-lucide="plus" class="w-4 h-4"></i> New Order
               </button>
             </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="inline-flex p-1 rounded-2xl bg-slate-200/70 gap-1">
+              <button type="button" onclick="ordersSubTab='active'; orderStatusFilter='ALL'; orderDateFilter=todayStr(); renderActiveTab();" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-black inline-flex items-center gap-2 transition ${!isHistView ? 'bg-white text-emerald-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">
+                <i data-lucide="truck" class="w-4 h-4"></i> Active Orders
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-black ${!isHistView ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-300 text-slate-700'}">${activeTotalCount}</span>
+              </button>
+              <button type="button" onclick="ordersSubTab='history'; orderStatusFilter='ALL'; orderDateFilter=''; renderActiveTab();" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-black inline-flex items-center gap-2 transition ${isHistView ? 'bg-white text-emerald-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">
+                <i data-lucide="history" class="w-4 h-4"></i> Order History
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-black ${isHistView ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-300 text-slate-700'}">${historyTotalCount}</span>
+              </button>
+            </div>
+            ${isHistView ? `<div class="px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900">Completed Total: <strong class="text-sm font-black">${formatPHP(historySalesTotal)}</strong></div>` : ''}
           </div>
 
           <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -6286,7 +6358,7 @@
           <div class="space-y-3">
             ${filtered.length === 0 ? `
               <div class="bg-white rounded-2xl border border-slate-200 p-10 text-center text-sm text-slate-400">
-                No delivery or pick-up orders found for this filter. Click <strong>New Order</strong> to add one.
+                ${isHistView ? 'No completed or cancelled orders in history yet.' : 'No active delivery or pick-up orders. Completed orders automatically move to <strong>Order History</strong>.'}
               </div>
             ` : filtered.map(o => {
               const isDel = o.type === 'Delivery';
