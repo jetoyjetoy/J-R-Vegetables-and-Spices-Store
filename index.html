@@ -2172,6 +2172,7 @@
         default: renderDashboardTab(main);
       }
       if (window.lucide) lucide.createIcons();
+      setTimeout(maybeShowAdminCompletedOrderAlert, 180);
     }
 
     function renderApp() {
@@ -2490,7 +2491,7 @@
           forcedAnnTimer = null;
           btn.disabled = false;
           btn.className = `w-full py-3.5 rounded-xl font-black text-sm shadow-md transition-all ${btnCls} flex items-center justify-center gap-2`;
-          btn.innerHTML = `<i data-lucide="check-circle-2" class="w-4 h-4"></i><span>Noted / Mark as Seen</span>`;
+          btn.innerHTML = `<i data-lucide="check-circle-2" class="w-4 h-4"></i><span>Received / Notify Admin</span>`;
           if (window.lucide) lucide.createIcons();
         } else {
           btn.innerHTML = `<i data-lucide="clock" class="w-4 h-4"></i><span>Please read (${remain}s)...</span>`;
@@ -2503,17 +2504,135 @@
       const ord = (db.orders || []).find(o => String(o.id) === String(orderId));
       if (!ord) return;
       const ack = new Set(Array.isArray(ord.acknowledgedBy) ? ord.acknowledgedBy : []);
+      const details = Array.isArray(ord.ackDetails) ? ord.ackDetails : [];
+      const staffObj = (db.staff || []).find(s => String(s.id) === String(staffId));
+      const staffName = staffObj?.name || currentUser?.name || staffId;
+      const nowIso = new Date().toISOString();
       if (!ack.has(staffId)) {
         ack.add(staffId);
         ord.acknowledgedBy = Array.from(ack);
-        ord.updatedAt = new Date().toISOString();
-        addLog('Orders', 'SEEN', `${currentUser?.name || staffId} viewed ${ord.type} order for "${ord.customerName}" (${ord.status})`, true);
-        showToast('Order acknowledged!', 'success');
+        const filteredDetails = details.filter(d => String(d.staffId) !== String(staffId));
+        filteredDetails.push({ staffId, staffName, at: nowIso, status: ord.status });
+        ord.ackDetails = filteredDetails;
+        ord.updatedAt = nowIso;
+        addLog('Orders', 'RECEIVED', `${staffName} confirmed receipt of ${ord.type} update for "${ord.customerName}" (${ord.status})`, true);
+        showToast('Received confirmed! Admin has been notified.', 'success');
       }
       if (fromForcedModal) {
         closeModal(true);
       }
       renderStaffDashboard();
+    }
+
+    function staffConfirmOrderReceivedByCustomer(orderId, staffId) {
+      const ord = (db.orders || []).find(o => String(o.id) === String(orderId));
+      if (!ord) return;
+      const staffObj = (db.staff || []).find(s => String(s.id) === String(staffId));
+      const staffName = staffObj?.name || currentUser?.name || staffId;
+      openConfirmModal(
+        'Confirm Customer Received?',
+        `Mark this ${ord.type} order for "${ord.customerName}" as Completed and notify Admin that the customer has received it?`,
+        () => {
+          const nowIso = new Date().toISOString();
+          ord.status = 'Completed';
+          ord.completedBy = staffName;
+          ord.completedAt = nowIso;
+          ord.adminNotifiedCompleted = false;
+          ord.updatedAt = nowIso;
+          addLog('Orders', 'CUSTOMER_RECEIVED', `${staffName} confirmed customer "${ord.customerName}" received the ${ord.type} order.`, true);
+          showToast('Customer receipt confirmed! Admin notified.', 'success');
+          renderStaffDashboard();
+        },
+        'Yes, Customer Received'
+      );
+    }
+
+    function staffMarkOrderOnDelivery(orderId, staffId) {
+      const ord = (db.orders || []).find(o => String(o.id) === String(orderId));
+      if (!ord || ord.type !== 'Delivery') return;
+      const staffObj = (db.staff || []).find(s => String(s.id) === String(staffId));
+      const staffName = staffObj?.name || currentUser?.name || staffId;
+      openConfirmModal(
+        'Mark Out for Delivery?',
+        `Notify Admin that the delivery order for "${ord.customerName}" is now On Delivery?`,
+        () => {
+          const nowIso = new Date().toISOString();
+          ord.status = 'On Delivery';
+          ord.dispatchedBy = staffName;
+          ord.dispatchedAt = nowIso;
+          ord.adminNotifiedOnDelivery = false;
+          ord.updatedAt = nowIso;
+          const ack = new Set(Array.isArray(ord.acknowledgedBy) ? ord.acknowledgedBy : []);
+          ack.add(staffId);
+          ord.acknowledgedBy = Array.from(ack);
+          const details = Array.isArray(ord.ackDetails) ? ord.ackDetails.filter(d => String(d.staffId) !== String(staffId)) : [];
+          details.push({ staffId, staffName, at: nowIso, status: 'On Delivery' });
+          ord.ackDetails = details;
+          addLog('Orders', 'ON_DELIVERY', `${staffName} started delivery for "${ord.customerName}" (Admin notified).`, true);
+          showToast('Admin notified: Out for Delivery!', 'success');
+          renderStaffDashboard();
+        },
+        'Yes, Start Delivery'
+      );
+    }
+
+    function maybeShowAdminCompletedOrderAlert() {
+      if (!currentUser || currentUser.role !== 'admin') return;
+      const pendingDelivery = (db.orders || []).filter(o => o.status === 'On Delivery' && o.adminNotifiedOnDelivery === false)
+        .map(o => ({ kind: 'delivery', ord: o }));
+      const pendingDone = (db.orders || []).filter(o => o.status === 'Completed' && o.adminNotifiedCompleted === false)
+        .map(o => ({ kind: 'completed', ord: o }));
+      const queue = [...pendingDelivery, ...pendingDone];
+      if (queue.length === 0) return;
+      const backdrop = document.getElementById('modal-backdrop');
+      if (backdrop && !backdrop.classList.contains('hidden')) return;
+
+      const { kind, ord } = queue[0];
+      const isDelAlert = kind === 'delivery';
+      const byName = isDelAlert ? ord.dispatchedBy : ord.completedBy;
+      const atIso = isDelAlert ? ord.dispatchedAt : ord.completedAt;
+      const when = atIso ? new Date(atIso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
+      playAnnouncementChime();
+      openModal(`
+        <div class="overflow-hidden rounded-2xl">
+          <div class="px-5 py-4 ${isDelAlert ? 'bg-amber-500 text-slate-950' : 'bg-emerald-700 text-white'} flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-10 h-10 rounded-xl ${isDelAlert ? 'bg-slate-950/15' : 'bg-white/20'} flex items-center justify-center shrink-0">
+                <i data-lucide="${isDelAlert ? 'truck' : 'package-check'}" class="w-5 h-5"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[10px] font-black uppercase tracking-wider opacity-90">${isDelAlert ? 'ORDER OUT FOR DELIVERY' : 'ORDER RECEIVED BY CUSTOMER'}</p>
+                <h3 class="text-base sm:text-lg font-black leading-tight truncate">${escapeHtml(ord.customerName)}</h3>
+              </div>
+            </div>
+            ${queue.length > 1 ? `<span class="px-2.5 py-1 rounded-full ${isDelAlert ? 'bg-slate-950/15' : 'bg-white/20'} text-[10px] font-black shrink-0">${queue.length} new</span>` : ''}
+          </div>
+          <div class="p-5 sm:p-6 space-y-4">
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <span class="px-2.5 py-0.5 rounded-full font-black uppercase ${isDelAlert ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800'}">${escapeHtml(ord.type)}</span>
+              ${byName ? `<span class="px-2.5 py-0.5 rounded-full font-bold bg-slate-100 text-slate-700">${isDelAlert ? 'Dispatched by' : 'Confirmed by'} ${escapeHtml(byName)}${when ? ' • ' + when : ''}</span>` : ''}
+              ${Number(ord.amount || 0) > 0 ? `<span class="px-2.5 py-0.5 rounded-full font-black bg-emerald-50 border border-emerald-200 text-emerald-800">${formatPHP(ord.amount)}</span>` : ''}
+            </div>
+            ${renderOrderItemsListHtml(ord, true)}
+            <button type="button" onclick="dismissAdminOrderCompletion('${escapeHtml(ord.id)}', '${kind}')" class="w-full py-3 rounded-xl ${isDelAlert ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-emerald-700 hover:bg-emerald-800 text-white'} font-black text-sm shadow-md">
+              Got It / Acknowledge
+            </button>
+          </div>
+        </div>
+      `, 'max-w-lg');
+    }
+
+    function dismissAdminOrderCompletion(orderId, kind = 'completed') {
+      const ord = (db.orders || []).find(o => String(o.id) === String(orderId));
+      if (ord) {
+        if (kind === 'delivery') ord.adminNotifiedOnDelivery = true;
+        else ord.adminNotifiedCompleted = true;
+        ord.updatedAt = new Date().toISOString();
+        saveDB();
+      }
+      closeModal();
+      renderActiveTab();
+      setTimeout(maybeShowAdminCompletedOrderAlert, 150);
     }
 
     function openForcedOffDutyModal(notice, staffId, totalUnread) {
@@ -3245,8 +3364,7 @@
                       const stCls = isLive
                         ? (isDel ? 'bg-amber-100 text-amber-900 border-amber-300 animate-pulse' : 'bg-sky-100 text-sky-900 border-sky-300 animate-pulse')
                         : 'bg-slate-100 text-slate-700 border-slate-200';
-                      const nextStatus = o.status === 'Scheduled' ? (isDel ? 'On Delivery' : 'Pick-up is Coming') : 'Completed';
-                      const nextLabel = o.status === 'Scheduled' ? (isDel ? 'Mark On Delivery' : 'Pick-up is Coming') : 'Mark Completed';
+                      const isOrderAck = Array.isArray(o.acknowledgedBy) && o.acknowledgedBy.includes(staff.id);
                       return `
                         <div class="p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${isLive ? (isDel ? 'bg-amber-50/40' : 'bg-sky-50/40') : ''}">
                           <div class="space-y-2 min-w-0 flex-1">
@@ -3260,9 +3378,21 @@
                             ${renderOrderItemsListHtml(o, true)}
                             ${o.notes ? `<p class="text-xs text-slate-600 pt-0.5"><strong>Notes:</strong> ${escapeHtml(o.notes)}</p>` : ''}
                           </div>
-                          <button type="button" onclick="updateOrderStatus('${escapeHtml(o.id)}', '${nextStatus}')" class="px-3.5 py-2 rounded-xl text-xs font-black shrink-0 shadow-sm ${o.status === 'Scheduled' ? (isDel ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-sky-600 hover:bg-sky-700 text-white') : 'bg-emerald-700 hover:bg-emerald-800 text-white'}">
-                            ${nextLabel}
-                          </button>
+                          <div class="flex flex-col gap-2 shrink-0">
+                            ${!isOrderAck
+                              ? `<button type="button" onclick="acknowledgeOrder('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}', false)" class="px-3.5 py-2 rounded-xl text-xs font-black shadow-sm ${isDel ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-sky-600 hover:bg-sky-700 text-white'} inline-flex items-center justify-center gap-1.5"><i data-lucide="check" class="w-3.5 h-3.5"></i> Mark Received</button>`
+                              : `<span class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-bold"><i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-600"></i> Noted</span>`}
+                            ${(isDel && o.status === 'Scheduled') ? `
+                              <button type="button" onclick="staffMarkOrderOnDelivery('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}')" class="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black shadow-md inline-flex items-center justify-center gap-1.5">
+                                <i data-lucide="truck" class="w-4 h-4"></i> Out for Delivery
+                              </button>
+                            ` : ''}
+                            ${(o.status === 'On Delivery' || o.status === 'Pick-up is Coming') ? `
+                              <button type="button" onclick="staffConfirmOrderReceivedByCustomer('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}')" class="px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black shadow-md inline-flex items-center justify-center gap-1.5">
+                                <i data-lucide="package-check" class="w-4 h-4"></i> Customer Received
+                              </button>
+                            ` : ''}
+                          </div>
                         </div>
                       `;
                     }).join('')}
@@ -5293,6 +5423,45 @@
       `;
     }
 
+    function renderOrderAckStatusHtml(order) {
+      const assigned = String(order?.assignedStaff || '').trim();
+      const targetStaff = (db.staff || []).filter(s => !assigned || String(s.name || '').toLowerCase() === assigned.toLowerCase());
+      if (targetStaff.length === 0) return '';
+      const ackSet = new Set(Array.isArray(order?.acknowledgedBy) ? order.acknowledgedBy : []);
+      const detailsMap = {};
+      (Array.isArray(order?.ackDetails) ? order.ackDetails : []).forEach(d => {
+        detailsMap[String(d.staffId)] = d;
+      });
+      const seenStaff = targetStaff.filter(s => ackSet.has(s.id));
+      const waitingStaff = targetStaff.filter(s => !ackSet.has(s.id));
+      const fmtTime = (iso) => {
+        if (!iso) return '';
+        const dt = new Date(iso);
+        if (Number.isNaN(dt.getTime())) return '';
+        return dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+      };
+      const dispatchedBadge = (order?.dispatchedBy && order?.type === 'Delivery')
+        ? `<span class="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 font-black">Out for Delivery • by ${escapeHtml(order.dispatchedBy)}${fmtTime(order.dispatchedAt) ? ` (${fmtTime(order.dispatchedAt)})` : ''}</span>`
+        : '';
+      const completedBadge = (order?.status === 'Completed' && order?.completedBy)
+        ? `<span class="px-2 py-0.5 rounded-full bg-emerald-700 text-white font-black">Customer Received • by ${escapeHtml(order.completedBy)}${fmtTime(order.completedAt) ? ` (${fmtTime(order.completedAt)})` : ''}</span>`
+        : '';
+      return `
+        <div class="pt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+          ${dispatchedBadge}
+          ${completedBadge}
+          <span class="px-2 py-0.5 rounded-full font-black ${seenStaff.length === targetStaff.length ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}">
+            Received: ${seenStaff.length}/${targetStaff.length}
+          </span>
+          ${seenStaff.map(s => {
+            const t = fmtTime(detailsMap[String(s.id)]?.at);
+            return `<span class="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">✓ ${escapeHtml(s.name)}${t ? ` (${t})` : ''}</span>`;
+          }).join('')}
+          ${waitingStaff.map(s => `<span class="px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-500 font-semibold">Pending: ${escapeHtml(s.name)}</span>`).join('')}
+        </div>
+      `;
+    }
+
     function orderStatusBadgeHtml(status, type) {
       if (status === 'On Delivery') {
         return `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black bg-amber-100 text-amber-900 border border-amber-300"><span class="w-1.5 h-1.5 rounded-full bg-amber-600 animate-ping"></span> On Delivery</span>`;
@@ -5616,17 +5785,22 @@
     }
 
     function updateOrderStatus(orderId, newStatus) {
+      if (currentUser?.role !== 'admin') {
+        return showToast('Only Admin can update order status.', 'warning');
+      }
       const ord = (db.orders || []).find(o => String(o.id) === String(orderId));
       if (!ord) return;
+      const nowIso = new Date().toISOString();
       ord.status = newStatus;
+      ord.statusUpdatedAt = nowIso;
       if (newStatus === 'On Delivery' || newStatus === 'Pick-up is Coming') {
         ord.acknowledgedBy = [];
+        ord.ackDetails = [];
       }
-      ord.updatedAt = new Date().toISOString();
-      addLog('Orders', 'STATUS', `${currentUser?.name || 'Admin'} set ${ord.type} order for ${ord.customerName} to "${newStatus}"`, true);
-      showToast(`Order marked as "${newStatus}"`, 'success');
-      if (currentUser?.role === 'staff') renderStaffDashboard();
-      else renderActiveTab();
+      ord.updatedAt = nowIso;
+      addLog('Orders', 'STATUS', `Admin updated ${ord.type} order for "${ord.customerName}" to "${newStatus}"${(newStatus === 'On Delivery' || newStatus === 'Pick-up is Coming') ? ' (staff notified)' : ''}`, true);
+      showToast((newStatus === 'On Delivery' || newStatus === 'Pick-up is Coming') ? `Status set to "${newStatus}" — Staff will be notified!` : `Order marked as "${newStatus}"`, 'success');
+      renderActiveTab();
     }
 
     function deleteOrder(orderId) {
@@ -5835,6 +6009,7 @@
                     <h3 class="text-base font-extrabold text-slate-900">${escapeHtml(o.customerName)} ${o.contact ? `<span class="text-xs font-semibold text-slate-500 ml-1">(${escapeHtml(o.contact)})</span>` : ''}</h3>
                     <div class="max-w-2xl">${renderOrderItemsListHtml(o, true)}</div>
                     ${(o.assignedStaff || o.notes) ? `<p class="text-xs text-slate-500">${o.assignedStaff ? `<strong>Assigned:</strong> ${escapeHtml(o.assignedStaff)}` : ''}${o.assignedStaff && o.notes ? ' • ' : ''}${o.notes ? escapeHtml(o.notes) : ''}</p>` : ''}
+                    ${renderOrderAckStatusHtml(o)}
                   </div>
                   <div class="flex flex-wrap items-center gap-2 shrink-0">
                     ${!isDone && o.status === 'Scheduled' ? `
