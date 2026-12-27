@@ -470,6 +470,7 @@
         absentRequests: [],
         offDutyNotices: [],
         announcements: [],
+        orders: [],
         logs: []
       };
     }
@@ -653,6 +654,7 @@
         absentRequests: [],
         offDutyNotices: [],
         announcements: [],
+        orders: [],
         vyaparDaybookByDate: {},
         logs,
         deletedIds: emptyDeletedIds(),
@@ -689,6 +691,9 @@
     let daybookStaffFilter = 'ALL';
     let daybookStatusFilter = 'ALL';
     let auditSummaryRange = 'today';
+    let orderDateFilter = todayStr();
+    let orderTypeFilter = 'ALL';
+    let orderStatusFilter = 'ALL';
     let logSearch = '';
     let logModuleFilter = 'ALL';
     let logSearchRaf = null;
@@ -745,6 +750,7 @@
         absentRequests: Array.isArray(safeData.absentRequests) ? safeData.absentRequests : [],
         offDutyNotices: Array.isArray(safeData.offDutyNotices) ? safeData.offDutyNotices : [],
         announcements: Array.isArray(safeData.announcements) ? safeData.announcements : [],
+        orders: Array.isArray(safeData.orders) ? safeData.orders : [],
         vyaparDaybookByDate: (safeData.vyaparDaybookByDate && typeof safeData.vyaparDaybookByDate === 'object') ? safeData.vyaparDaybookByDate : {},
         logs: Array.isArray(safeData.logs) ? safeData.logs : [],
         deletedIds: {
@@ -759,6 +765,7 @@
           absentRequests: normalizeTombstoneList(del.absentRequests),
           offDutyNotices: normalizeTombstoneList(del.offDutyNotices),
           announcements: normalizeTombstoneList(del.announcements),
+          orders: normalizeTombstoneList(del.orders),
           logs: normalizeTombstoneList(del.logs)
         },
         settings: {
@@ -774,7 +781,9 @@
           storeLat: (safeData.settings?.storeLat !== undefined && safeData.settings?.storeLat !== null && safeData.settings?.storeLat !== '') ? Number(safeData.settings.storeLat) : null,
           storeLng: (safeData.settings?.storeLng !== undefined && safeData.settings?.storeLng !== null && safeData.settings?.storeLng !== '') ? Number(safeData.settings.storeLng) : null,
           gpsRadiusMeters: Math.max(10, Number(safeData.settings?.gpsRadiusMeters || 100)),
-          gpsMode: safeData.settings?.gpsMode === 'flag' ? 'flag' : 'strict'
+          gpsMode: safeData.settings?.gpsMode === 'flag' ? 'flag' : 'strict',
+          itemPrices: (safeData.settings?.itemPrices && typeof safeData.settings.itemPrices === 'object') ? safeData.settings.itemPrices : {},
+          customItems: Array.isArray(safeData.settings?.customItems) ? safeData.settings.customItems.filter(Boolean) : []
         }
       };
     }
@@ -874,6 +883,7 @@
         absentRequests: mergeArrayByIdSmart(loc.absentRequests, rem.absentRequests, delSets.absentRequests),
         offDutyNotices: mergeOffDutyNotices(loc.offDutyNotices, rem.offDutyNotices, delSets.offDutyNotices),
         announcements: mergeOffDutyNotices(loc.announcements, rem.announcements, delSets.announcements),
+        orders: mergeArrayByIdSmart(loc.orders, rem.orders, delSets.orders),
         vyaparDaybookByDate: { ...(rem.vyaparDaybookByDate || {}), ...(loc.vyaparDaybookByDate || {}) },
         logs: mergeArrayById(loc.logs, rem.logs, delSets.logs).slice(0, 500),
         deletedIds: mergedDel,
@@ -886,6 +896,8 @@
             ? Number(rem.settings.systemCashOnHand)
             : Number(loc.settings?.systemCashOnHand || 0),
           vyaparCashInHandUpdatedAt: rem.settings?.vyaparCashInHandUpdatedAt || loc.settings?.vyaparCashInHandUpdatedAt || null,
+          customItems: Array.from(new Set([...(Array.isArray(rem.settings?.customItems) ? rem.settings.customItems : []), ...(Array.isArray(loc.settings?.customItems) ? loc.settings.customItems : [])].filter(Boolean))),
+          itemPrices: { ...(rem.settings?.itemPrices || {}), ...(loc.settings?.itemPrices || {}) },
           vyaparBankTotal: Number(rem.settings?.vyaparBankTotal || 0) > 0 ? Number(rem.settings.vyaparBankTotal) : (Number(loc.settings?.vyaparBankTotal || 0) > 0 ? Number(loc.settings.vyaparBankTotal) : DEFAULT_VYAPAR_BANK_TOTAL),
           vyaparBanks: Array.isArray(rem.settings?.vyaparBanks) && rem.settings.vyaparBanks.length > 0 ? rem.settings.vyaparBanks : (Array.isArray(loc.settings?.vyaparBanks) ? loc.settings.vyaparBanks : []),
           gpsEnabled: rem.settings?.gpsEnabled !== undefined ? Boolean(rem.settings.gpsEnabled) : Boolean(loc.settings?.gpsEnabled),
@@ -1224,9 +1236,26 @@
       return `${sh.ref || sh.id} • ${itemSummary} (${sh.date})`;
     }
 
+    function getAllStoreItems() {
+      const set = new Set(DEFAULT_ITEMS);
+      (Array.isArray(db?.settings?.customItems) ? db.settings.customItems : []).forEach(name => {
+        const clean = String(name || '').trim();
+        if (clean) set.add(clean);
+      });
+      (db?.stockMovements || []).forEach(m => {
+        if (m && m.item) set.add(String(m.item).trim());
+      });
+      (db?.shipments || []).forEach(sh => {
+        (Array.isArray(sh?.items) ? sh.items : []).forEach(it => {
+          if (it && it.item) set.add(String(it.item).trim());
+        });
+      });
+      return Array.from(set).filter(Boolean).sort((a, b) => a.localeCompare(b));
+    }
+
     function getStockSummary() {
       const map = {};
-      DEFAULT_ITEMS.forEach(item => {
+      getAllStoreItems().forEach(item => {
         map[item] = { item, inBags: 0, inKg: 0, outBags: 0, outKg: 0, lossBags: 0, lossKg: 0 };
       });
       (db.stockMovements || []).forEach(m => {
@@ -2133,6 +2162,7 @@
       switch (activeTab) {
         case 'dashboard': renderDashboardTab(main); break;
         case 'shipments': renderShipmentsTab(main); break;
+        case 'orders': renderOrdersTab(main); break;
         case 'stock': renderStockTab(main); break;
         case 'cash': renderCashTab(main); break;
         case 'daybook': renderDaybookTab(main); break;
@@ -2152,10 +2182,12 @@
       const pendingAbsCount = (db.absentRequests || []).filter(r => r.status === 'Pending').length;
       const pendingStaffBadge = pendingWdCount + pendingAbsCount;
       const pendingDbkCount = (db.daybookEntries || []).filter(d => (d.status || 'Approved') === 'Pending').length;
+      const activeOrdersCount = (db.orders || []).filter(o => o.status !== 'Completed' && o.status !== 'Cancelled').length;
 
       const navItems = [
         { id: 'dashboard', label: 'Dashboard', shortLabel: 'Home', icon: 'layout-dashboard', badge: pendingStaffBadge + pendingDbkCount },
         { id: 'shipments', label: 'Shipments', shortLabel: 'Ships', icon: 'ship' },
+        { id: 'orders', label: 'Orders', shortLabel: 'Orders', icon: 'truck', badge: activeOrdersCount },
         { id: 'stock', label: 'Stock Movements', shortLabel: 'Stock', icon: 'boxes' },
         { id: 'cash', label: 'Cash Audits', shortLabel: 'Cash', icon: 'banknote' },
         { id: 'daybook', label: 'Daybook', shortLabel: 'Book', icon: 'book-open-check', badge: pendingDbkCount },
@@ -2337,10 +2369,29 @@
         .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
     }
 
+    function getUnreadOrdersForStaff(staffId) {
+      const today = todayStr();
+      const staffObj = (db.staff || []).find(s => String(s.id) === String(staffId));
+      const staffName = String(staffObj?.name || '').toLowerCase();
+      return (db.orders || [])
+        .filter(o => o.status !== 'Completed' && o.status !== 'Cancelled' && (o.scheduleDate || '') >= today)
+        .filter(o => {
+          const assigned = String(o.assignedStaff || '').trim().toLowerCase();
+          return !assigned || assigned === staffName;
+        })
+        .filter(o => !(Array.isArray(o.acknowledgedBy) && o.acknowledgedBy.includes(staffId)))
+        .sort((a, b) => String(a.scheduleDate || '').localeCompare(String(b.scheduleDate || '')) || String(a.scheduleTime || '').localeCompare(String(b.scheduleTime || '')));
+    }
+
     function getForcedNoticeQueue(staffId) {
       const anns = getUnreadForcedAnnouncements(staffId).map(a => ({ kind: 'announcement', item: a, rank: a.priority === 'Urgent' ? 0 : 2 }));
       const offs = getUnreadOffDutyNoticesForStaff(staffId).map(n => ({ kind: 'offduty', item: n, rank: n.date === todayStr() ? 0 : 1 }));
-      return [...anns, ...offs].sort((a, b) => a.rank - b.rank);
+      const ords = getUnreadOrdersForStaff(staffId).map(o => ({
+        kind: 'order',
+        item: o,
+        rank: (o.status === 'On Delivery' || o.status === 'Pick-up is Coming') ? 0 : 1
+      }));
+      return [...anns, ...offs, ...ords].sort((a, b) => a.rank - b.rank);
     }
 
     function maybeShowForcedAnnouncementModal(staffId) {
@@ -2349,22 +2400,125 @@
       if (queue.length === 0) return;
 
       const next = queue[0];
-      const nextKey = `${next.kind}:${next.item.id}`;
+      const nextKey = `${next.kind}:${next.item.id}:${next.item.status || ''}`;
       const backdrop = document.getElementById('modal-backdrop');
       const isOpen = backdrop && !backdrop.classList.contains('hidden');
       if (isOpen && String(activeForcedAnnId) === String(nextKey)) return;
       if (isOpen && !modalBackdropLocked) return;
 
-      if (next.kind === 'offduty') {
+      if (next.kind === 'order') {
+        openForcedOrderModal(next.item, staffId, queue.length);
+      } else if (next.kind === 'offduty') {
         openForcedOffDutyModal(next.item, staffId, queue.length);
       } else {
         openForcedAnnouncementModal(next.item, staffId, queue.length);
       }
     }
 
+    function openForcedOrderModal(order, staffId, totalUnread) {
+      if (forcedAnnTimer) { clearInterval(forcedAnnTimer); forcedAnnTimer = null; }
+      activeForcedAnnId = `order:${order.id}:${order.status || ''}`;
+      modalBackdropLocked = true;
+      const isDel = order.type === 'Delivery';
+      const isLive = order.status === 'On Delivery' || order.status === 'Pick-up is Coming';
+      const headerCls = isDel
+        ? (isLive ? 'bg-amber-500 text-slate-950' : 'bg-indigo-700 text-white')
+        : (isLive ? 'bg-sky-600 text-white' : 'bg-teal-700 text-white');
+      const badgeCls = (isDel && isLive) ? 'bg-slate-950/15 text-slate-950' : 'bg-white/20 text-white';
+      const btnCls = isDel
+        ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+        : 'bg-sky-600 hover:bg-sky-700 text-white';
+      const waitSecs = 3;
+
+      openModal(`
+        <div class="overflow-hidden rounded-2xl">
+          <div class="px-5 py-4 ${headerCls} flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-10 h-10 rounded-xl ${badgeCls} flex items-center justify-center shrink-0 animate-pulse">
+                <i data-lucide="${isDel ? 'truck' : 'package-check'}" class="w-5 h-5"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[10px] font-black uppercase tracking-wider opacity-90">${isLive ? escapeHtml(order.status) : (isDel ? 'NEW DELIVERY ORDER' : 'NEW PICK-UP ORDER')}</p>
+                <h3 class="text-base sm:text-lg font-black leading-tight truncate">${escapeHtml(order.customerName)}</h3>
+              </div>
+            </div>
+            <span class="px-2.5 py-1 rounded-full ${badgeCls} text-[10px] font-black shrink-0">${totalUnread} unread</span>
+          </div>
+          <div class="p-5 sm:p-6 space-y-4">
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <span class="px-2.5 py-0.5 rounded-full font-black uppercase ${isDel ? 'bg-indigo-100 text-indigo-800' : 'bg-teal-100 text-teal-800'}">${escapeHtml(order.type)}</span>
+              <span class="px-2.5 py-0.5 rounded-full font-bold bg-slate-100 text-slate-700">${escapeHtml(order.scheduleDate)}${order.scheduleTime ? ' • ' + escapeHtml(formatTime12Hr(order.scheduleTime)) : ''}</span>
+              ${Number(order.amount || 0) > 0 ? `<span class="px-2.5 py-0.5 rounded-full font-black bg-emerald-100 text-emerald-800">${formatPHP(order.amount)}</span>` : ''}
+            </div>
+            <div class="space-y-2.5 text-sm text-slate-800">
+              ${renderOrderItemsListHtml(order, true)}
+              ${(order.contact || order.assignedStaff || order.notes) ? `
+                <div class="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1 text-xs text-slate-600">
+                  ${order.contact ? `<p><strong>Contact:</strong> ${escapeHtml(order.contact)}</p>` : ''}
+                  ${order.assignedStaff ? `<p><strong>Assigned to:</strong> ${escapeHtml(order.assignedStaff)}</p>` : ''}
+                  ${order.notes ? `<p><strong>Notes:</strong> ${escapeHtml(order.notes)}</p>` : ''}
+                </div>
+              ` : ''}
+            </div>
+            <p class="text-[11px] text-slate-500 flex items-center gap-1.5">
+              <i data-lucide="bell-ring" class="w-3.5 h-3.5 shrink-0"></i>
+              Please review the order schedule and details before confirming.
+            </p>
+            <button id="forced-ord-ack-btn" type="button" disabled
+              onclick="acknowledgeOrder('${escapeHtml(order.id)}', '${escapeHtml(staffId)}', true)"
+              class="w-full py-3.5 rounded-xl font-black text-sm shadow-md transition-all opacity-60 cursor-not-allowed bg-slate-300 text-slate-700 flex items-center justify-center gap-2">
+              <i data-lucide="clock" class="w-4 h-4"></i>
+              <span>Please read (${waitSecs}s)...</span>
+            </button>
+          </div>
+        </div>
+      `, 'max-w-lg');
+
+      playAnnouncementChime();
+
+      let remain = waitSecs;
+      forcedAnnTimer = setInterval(() => {
+        remain -= 1;
+        const btn = document.getElementById('forced-ord-ack-btn');
+        if (!btn) {
+          clearInterval(forcedAnnTimer);
+          forcedAnnTimer = null;
+          return;
+        }
+        if (remain <= 0) {
+          clearInterval(forcedAnnTimer);
+          forcedAnnTimer = null;
+          btn.disabled = false;
+          btn.className = `w-full py-3.5 rounded-xl font-black text-sm shadow-md transition-all ${btnCls} flex items-center justify-center gap-2`;
+          btn.innerHTML = `<i data-lucide="check-circle-2" class="w-4 h-4"></i><span>Noted / Mark as Seen</span>`;
+          if (window.lucide) lucide.createIcons();
+        } else {
+          btn.innerHTML = `<i data-lucide="clock" class="w-4 h-4"></i><span>Please read (${remain}s)...</span>`;
+          if (window.lucide) lucide.createIcons();
+        }
+      }, 1000);
+    }
+
+    function acknowledgeOrder(orderId, staffId, fromForcedModal = false) {
+      const ord = (db.orders || []).find(o => String(o.id) === String(orderId));
+      if (!ord) return;
+      const ack = new Set(Array.isArray(ord.acknowledgedBy) ? ord.acknowledgedBy : []);
+      if (!ack.has(staffId)) {
+        ack.add(staffId);
+        ord.acknowledgedBy = Array.from(ack);
+        ord.updatedAt = new Date().toISOString();
+        addLog('Orders', 'SEEN', `${currentUser?.name || staffId} viewed ${ord.type} order for "${ord.customerName}" (${ord.status})`, true);
+        showToast('Order acknowledged!', 'success');
+      }
+      if (fromForcedModal) {
+        closeModal(true);
+      }
+      renderStaffDashboard();
+    }
+
     function openForcedOffDutyModal(notice, staffId, totalUnread) {
       if (forcedAnnTimer) { clearInterval(forcedAnnTimer); forcedAnnTimer = null; }
-      activeForcedAnnId = `offduty:${notice.id}`;
+      activeForcedAnnId = `offduty:${notice.id}:`;
       modalBackdropLocked = true;
       const isToday = notice.date === todayStr();
       const headerCls = isToday ? 'bg-rose-700 text-white' : 'bg-indigo-700 text-white';
@@ -2435,7 +2589,7 @@
 
     function openForcedAnnouncementModal(ann, staffId, totalUnread) {
       if (forcedAnnTimer) { clearInterval(forcedAnnTimer); forcedAnnTimer = null; }
-      activeForcedAnnId = `announcement:${ann.id}`;
+      activeForcedAnnId = `announcement:${ann.id}:`;
       modalBackdropLocked = true;
       const isUrgent = ann.priority === 'Urgent';
       const headerCls = isUrgent ? 'bg-rose-700 text-white' : 'bg-amber-500 text-slate-950';
@@ -3071,6 +3225,51 @@
               </section>
             ` : ''}
 
+            ${(() => {
+              const activeStaffOrders = (db.orders || [])
+                .filter(o => o.status !== 'Completed' && o.status !== 'Cancelled' && (o.scheduleDate || '') >= today)
+                .sort((a, b) => String(a.scheduleDate || '').localeCompare(String(b.scheduleDate || '')) || String(a.scheduleTime || '').localeCompare(String(b.scheduleTime || '')));
+              if (activeStaffOrders.length === 0) return '';
+              return `
+                <section class="bg-white rounded-3xl border-2 border-indigo-200 shadow-sm overflow-hidden">
+                  <div class="px-5 py-3 bg-indigo-900 text-white flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 font-extrabold text-sm">
+                      <i data-lucide="truck" class="w-4 h-4 text-amber-300"></i> Delivery &amp; Pick-up Schedule
+                    </div>
+                    <span class="px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-black">${activeStaffOrders.length} active</span>
+                  </div>
+                  <div class="divide-y divide-slate-100">
+                    ${activeStaffOrders.map(o => {
+                      const isDel = o.type === 'Delivery';
+                      const isLive = o.status === 'On Delivery' || o.status === 'Pick-up is Coming';
+                      const stCls = isLive
+                        ? (isDel ? 'bg-amber-100 text-amber-900 border-amber-300 animate-pulse' : 'bg-sky-100 text-sky-900 border-sky-300 animate-pulse')
+                        : 'bg-slate-100 text-slate-700 border-slate-200';
+                      const nextStatus = o.status === 'Scheduled' ? (isDel ? 'On Delivery' : 'Pick-up is Coming') : 'Completed';
+                      const nextLabel = o.status === 'Scheduled' ? (isDel ? 'Mark On Delivery' : 'Pick-up is Coming') : 'Mark Completed';
+                      return `
+                        <div class="p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${isLive ? (isDel ? 'bg-amber-50/40' : 'bg-sky-50/40') : ''}">
+                          <div class="space-y-2 min-w-0 flex-1">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                              <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${isDel ? 'bg-indigo-100 text-indigo-800' : 'bg-teal-100 text-teal-800'}">${escapeHtml(o.type)}</span>
+                              ${!(Array.isArray(o.acknowledgedBy) && o.acknowledgedBy.includes(staff.id)) ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black uppercase animate-pulse">NEW</span>` : ''}
+                              <span class="px-2 py-0.5 rounded-full text-[10px] font-black border ${stCls}">${escapeHtml(o.status)}</span>
+                              <span class="text-xs font-bold text-slate-500">${escapeHtml(o.scheduleDate)}${o.scheduleTime ? ' • ' + escapeHtml(formatTime12Hr(o.scheduleTime)) : ''}</span>
+                            </div>
+                            <p class="text-sm sm:text-base font-extrabold text-slate-900">${escapeHtml(o.customerName)}${o.contact ? ` <span class="text-xs font-semibold text-slate-500">(${escapeHtml(o.contact)})</span>` : ''}</p>
+                            ${renderOrderItemsListHtml(o, true)}
+                            ${o.notes ? `<p class="text-xs text-slate-600 pt-0.5"><strong>Notes:</strong> ${escapeHtml(o.notes)}</p>` : ''}
+                          </div>
+                          <button type="button" onclick="updateOrderStatus('${escapeHtml(o.id)}', '${nextStatus}')" class="px-3.5 py-2 rounded-xl text-xs font-black shrink-0 shadow-sm ${o.status === 'Scheduled' ? (isDel ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-sky-600 hover:bg-sky-700 text-white') : 'bg-emerald-700 hover:bg-emerald-800 text-white'}">
+                            ${nextLabel}
+                          </button>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                </section>
+              `;
+            })()}
             <section class="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
                 <p class="text-[11px] font-bold uppercase text-amber-700 flex items-center gap-1.5"><i data-lucide="hand-coins" class="w-3.5 h-3.5"></i> Cash Advance / Vale</p>
@@ -3667,7 +3866,7 @@
       const existing = editId ? db.shipments.find(s => s.id === editId) : null;
       modalShipmentItems = existing ? normalizeShipmentItems(existing).map(it => ({ ...it })) : [{ item: 'Luzon De Uno', quantity: 10, kgPerBag: 28, pricePerKg: 70 }];
       openModal(`
-        <datalist id="jr-item-presets">${DEFAULT_ITEMS.map(it => `<option value="${it}"></option>`).join('')}</datalist>
+        <datalist id="jr-item-presets">${getAllStoreItems().map(it => `<option value="${escapeHtml(it)}"></option>`).join('')}</datalist>
         <div class="p-6 space-y-4">
           <div class="flex items-center justify-between border-b border-slate-100 pb-3">
             <div><h3 class="text-lg font-extrabold">${existing ? 'Edit Shipment' : 'Add Shipment'}</h3><p class="text-xs text-slate-500">Expenses allocated proportionally by weight (kg).</p></div>
@@ -3816,7 +4015,7 @@
             </div>
             <div class="grid grid-cols-2 gap-3">
               <div><label class="text-xs font-bold text-slate-600">Linked Shipment</label><select id="stk-shp" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"><option value="">-- Manual --</option>${db.shipments.map(s => `<option value="${s.id}" ${existing?.shipmentId === s.id ? 'selected' : ''}>${escapeHtml(getShipmentLabel(s))}</option>`).join('')}</select></div>
-              <div><label class="text-xs font-bold text-slate-600">Item</label><select id="stk-item" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">${DEFAULT_ITEMS.map(it => `<option value="${it}" ${existing?.item === it ? 'selected' : ''}>${it}</option>`).join('')}</select></div>
+              <div><label class="text-xs font-bold text-slate-600">Item</label><select id="stk-item" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">${getAllStoreItems().map(it => `<option value="${escapeHtml(it)}" ${existing?.item === it ? 'selected' : ''}>${escapeHtml(it)}</option>`).join('')}</select></div>
             </div>
             <div class="grid grid-cols-2 gap-3">
               <div><label class="text-xs font-bold text-slate-600">Bags</label><input id="stk-bags" type="number" min="0" step="0.5" required value="${existing ? existing.bags : 1}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" /></div>
@@ -5057,6 +5256,606 @@
       addLog('Stock', 'VYAPAR_IMPORT', `Imported Vyapar stock out: ${itemName} (${qty})`, true);
       showToast(`Recorded Stock OUT for ${itemName} (${qty})!`, 'success');
       renderActiveTab();
+    }
+
+
+    function renderOrderItemsListHtml(order, showPrices = true) {
+      const items = Array.isArray(order?.items) ? order.items.filter(it => it && it.name) : [];
+      if (items.length === 0) {
+        return `<p class="text-sm font-semibold text-slate-700">${escapeHtml(order?.itemsSummary || 'No items specified')}</p>`;
+      }
+      const totalQty = items.reduce((s, it) => s + Number(it.qty || 0), 0);
+      return `
+        <div class="rounded-xl border border-slate-200 bg-white overflow-hidden">
+          <div class="px-3 py-1.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-slate-500">
+            <span>Items to Prepare (${items.length})</span>
+            <span>Total Qty: ${totalQty}</span>
+          </div>
+          <div class="divide-y divide-slate-100">
+            ${items.map(it => `
+              <div class="px-3 py-2 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-xs sm:text-sm font-black tabular-nums shrink-0 min-w-[68px] text-center">
+                    ${Number(it.qty || 0)} ${escapeHtml(it.unit || 'bag')}
+                  </span>
+                  <span class="text-sm sm:text-base font-extrabold text-slate-900 truncate">${escapeHtml(it.name)}</span>
+                </div>
+                ${(showPrices && Number(it.unitPrice || 0) > 0) ? `
+                  <div class="text-right shrink-0 leading-tight">
+                    <div class="text-xs font-black text-emerald-700">${formatPHP(Number(it.subtotal || (it.qty * it.unitPrice)))}</div>
+                    <div class="text-[10px] font-semibold text-slate-400">@ ${formatPHP(it.unitPrice)}</div>
+                  </div>
+                ` : ''}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function orderStatusBadgeHtml(status, type) {
+      if (status === 'On Delivery') {
+        return `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black bg-amber-100 text-amber-900 border border-amber-300"><span class="w-1.5 h-1.5 rounded-full bg-amber-600 animate-ping"></span> On Delivery</span>`;
+      }
+      if (status === 'Pick-up is Coming') {
+        return `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black bg-sky-100 text-sky-900 border border-sky-300"><span class="w-1.5 h-1.5 rounded-full bg-sky-600 animate-ping"></span> Pick-up is Coming</span>`;
+      }
+      if (status === 'Completed') {
+        return `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black bg-emerald-100 text-emerald-800 border border-emerald-200"><i data-lucide="check-circle-2" class="w-3 h-3"></i> Completed</span>`;
+      }
+      if (status === 'Cancelled') {
+        return `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black bg-rose-100 text-rose-700 border border-rose-200"><i data-lucide="x-circle" class="w-3 h-3"></i> Cancelled</span>`;
+      }
+      return `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black bg-slate-100 text-slate-700 border border-slate-200"><i data-lucide="clock" class="w-3 h-3"></i> Scheduled</span>`;
+    }
+
+    let modalOrderItems = [];
+
+    function getOrderItemCatalog() {
+      return getAllStoreItems();
+    }
+
+    function renderOrderItemsBuilder() {
+      const wrap = document.getElementById('ord-items-rows');
+      if (!wrap) return;
+      const catalog = getOrderItemCatalog();
+      wrap.innerHTML = modalOrderItems.map((row, idx) => {
+        const isCustom = row.isCustom || (row.name && !catalog.includes(row.name));
+        const sub = Number(row.qty || 0) * Number(row.unitPrice || 0);
+        return `
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <div class="flex items-center gap-2">
+              <select onchange="onOrderItemSelect(${idx}, this.value)" class="flex-1 px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-sm font-semibold">
+                <option value="">-- Select item --</option>
+                ${catalog.map(name => `<option value="${escapeHtml(name)}" ${(!isCustom && row.name === name) ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}
+                <option value="__CUSTOM__" ${isCustom ? 'selected' : ''}>+ Custom Item...</option>
+              </select>
+              <button type="button" onclick="removeOrderItemRow(${idx})" class="p-2 rounded-lg text-rose-500 hover:bg-rose-50 shrink-0" title="Remove item">
+                <i data-lucide="trash-2" class="w-4 h-4"></i>
+              </button>
+            </div>
+            ${isCustom ? `
+              <input type="text" value="${escapeHtml(row.name || '')}" oninput="modalOrderItems[${idx}].name = this.value" placeholder="Type custom item name" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-sm font-semibold" />
+            ` : ''}
+            <div class="grid grid-cols-12 gap-2 items-center">
+              <div class="col-span-3">
+                <label class="text-[10px] font-bold uppercase text-slate-400">Qty</label>
+                <input type="number" step="0.01" min="0" value="${row.qty !== '' ? row.qty : ''}" oninput="updateOrderItemField(${idx}, 'qty', this.value)" placeholder="0" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-sm font-bold text-right" />
+              </div>
+              <div class="col-span-3">
+                <label class="text-[10px] font-bold uppercase text-slate-400">Unit</label>
+                <select onchange="updateOrderItemField(${idx}, 'unit', this.value)" class="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-sm font-semibold">
+                  ${['bag', 'kg', 'pcs', 'sack', 'box'].map(u => `<option value="${u}" ${(row.unit || 'bag') === u ? 'selected' : ''}>${u}</option>`).join('')}
+                </select>
+              </div>
+              <div class="col-span-3">
+                <label class="text-[10px] font-bold uppercase text-slate-400">Price (₱)</label>
+                <input type="number" step="0.01" min="0" value="${row.unitPrice !== '' ? row.unitPrice : ''}" oninput="updateOrderItemField(${idx}, 'unitPrice', this.value)" placeholder="0.00" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-sm font-bold text-right" />
+              </div>
+              <div class="col-span-3 text-right">
+                <label class="text-[10px] font-bold uppercase text-slate-400 block">Subtotal</label>
+                <span id="ord-row-sub-${idx}" class="text-sm font-black text-emerald-700 leading-8">${formatPHP(sub)}</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+      if (window.lucide) lucide.createIcons();
+      recalcOrderGrandTotal();
+    }
+
+    function addOrderItemRow() {
+      modalOrderItems.push({ name: '', qty: 1, unit: 'bag', unitPrice: '', isCustom: false });
+      renderOrderItemsBuilder();
+    }
+
+    function removeOrderItemRow(idx) {
+      modalOrderItems.splice(idx, 1);
+      if (modalOrderItems.length === 0) {
+        modalOrderItems.push({ name: '', qty: 1, unit: 'bag', unitPrice: '', isCustom: false });
+      }
+      renderOrderItemsBuilder();
+    }
+
+    function onOrderItemSelect(idx, val) {
+      if (!modalOrderItems[idx]) return;
+      if (val === '__CUSTOM__') {
+        modalOrderItems[idx].isCustom = true;
+        modalOrderItems[idx].name = '';
+      } else {
+        modalOrderItems[idx].isCustom = false;
+        modalOrderItems[idx].name = val;
+        const savedPrice = db.settings?.itemPrices?.[val];
+        if (savedPrice !== undefined && Number(savedPrice) > 0) {
+          modalOrderItems[idx].unitPrice = Number(savedPrice);
+        }
+      }
+      renderOrderItemsBuilder();
+    }
+
+    function updateOrderItemField(idx, field, val) {
+      if (!modalOrderItems[idx]) return;
+      modalOrderItems[idx][field] = field === 'unit' ? val : (val === '' ? '' : Number(val));
+      const subEl = document.getElementById(`ord-row-sub-${idx}`);
+      if (subEl) {
+        const row = modalOrderItems[idx];
+        subEl.textContent = formatPHP(Number(row.qty || 0) * Number(row.unitPrice || 0));
+      }
+      recalcOrderGrandTotal();
+    }
+
+    function recalcOrderGrandTotal() {
+      const itemsSubtotal = modalOrderItems.reduce((s, r) => s + (Number(r.qty || 0) * Number(r.unitPrice || 0)), 0);
+      const fee = Number(document.getElementById('ord-fee')?.value || 0);
+      const grand = itemsSubtotal + fee;
+      const subEl = document.getElementById('ord-items-subtotal');
+      const grandEl = document.getElementById('ord-grand-total');
+      if (subEl) subEl.textContent = formatPHP(itemsSubtotal);
+      if (grandEl) grandEl.textContent = formatPHP(grand);
+    }
+
+    function openOrderModal(orderId = null) {
+      const existing = orderId ? (db.orders || []).find(o => String(o.id) === String(orderId)) : null;
+      const type = existing?.type || 'Delivery';
+      const defaultDate = existing?.scheduleDate || todayStr();
+      const defaultTime = existing?.scheduleTime || '14:00';
+      const statusOptions = type === 'Delivery'
+        ? ['Scheduled', 'On Delivery', 'Completed', 'Cancelled']
+        : ['Scheduled', 'Pick-up is Coming', 'Completed', 'Cancelled'];
+      const curStatus = existing?.status || 'Scheduled';
+      const existingFee = Number(existing?.deliveryFee || 0);
+
+      if (existing && Array.isArray(existing.items) && existing.items.length > 0) {
+        const catalog = getOrderItemCatalog();
+        modalOrderItems = existing.items.map(it => ({
+          name: it.name || '',
+          qty: Number(it.qty || 0),
+          unit: it.unit || 'bag',
+          unitPrice: Number(it.unitPrice || 0),
+          isCustom: !!(it.name && !catalog.includes(it.name))
+        }));
+      } else {
+        modalOrderItems = [{ name: '', qty: 1, unit: 'bag', unitPrice: '', isCustom: false }];
+      }
+
+      openModal(`
+        <form onsubmit="saveOrder(event, '${existing ? escapeHtml(existing.id) : ''}')" class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div class="flex items-center gap-2.5">
+              <div class="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                <i data-lucide="truck" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h3 class="text-lg font-extrabold text-slate-900">${existing ? 'Edit Order' : 'New Delivery / Pick-up Order'}</h3>
+                <p class="text-xs text-slate-500">Select items, set unit prices, and auto-calculate the total.</p>
+              </div>
+            </div>
+            <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="text-xs font-bold text-slate-600">Order Type</label>
+              <select id="ord-type" onchange="onOrderTypeSelectChange(this.value)" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold">
+                <option value="Delivery" ${type === 'Delivery' ? 'selected' : ''}>Delivery</option>
+                <option value="Pick-up" ${type === 'Pick-up' ? 'selected' : ''}>Pick-up</option>
+              </select>
+            </div>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Status</label>
+              <select id="ord-status" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold">
+                ${statusOptions.map(st => `<option value="${st}" ${curStatus === st ? 'selected' : ''}>${st}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="text-xs font-bold text-slate-600">Customer / Store Name</label>
+              <input id="ord-customer" type="text" required value="${existing ? escapeHtml(existing.customerName || '') : ''}" placeholder="e.g. Marbel Market Stall 4" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+            </div>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Contact Number (optional)</label>
+              <input id="ord-contact" type="text" value="${existing ? escapeHtml(existing.contact || '') : ''}" placeholder="e.g. 09XX-XXX-XXXX" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            </div>
+          </div>
+
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-bold uppercase tracking-wider text-slate-500">Order Items &amp; Pricing</label>
+              <button type="button" onclick="addOrderItemRow()" class="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-black flex items-center gap-1">
+                <i data-lucide="plus" class="w-3.5 h-3.5"></i> Add Item
+              </button>
+            </div>
+            <div id="ord-items-rows" class="space-y-2"></div>
+            <div class="rounded-xl bg-slate-900 text-white p-3.5 space-y-2">
+              <div class="flex items-center justify-between text-xs text-slate-300">
+                <span>Items Subtotal</span>
+                <span id="ord-items-subtotal" class="font-bold text-white">₱0.00</span>
+              </div>
+              <div class="flex items-center justify-between gap-3 text-xs text-slate-300">
+                <span>Delivery Fee (optional)</span>
+                <input id="ord-fee" type="number" step="0.01" min="0" value="${existingFee > 0 ? existingFee.toFixed(2) : ''}" oninput="recalcOrderGrandTotal()" placeholder="0.00" class="w-28 px-2.5 py-1 rounded-lg bg-white/10 border border-white/20 text-right text-white font-bold text-xs outline-none focus:border-emerald-400" />
+              </div>
+              <div class="border-t border-white/15 pt-2 flex items-center justify-between">
+                <span class="text-xs font-extrabold uppercase tracking-wider text-emerald-300">Total Amount</span>
+                <span id="ord-grand-total" class="text-xl font-black text-emerald-300">₱0.00</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="text-xs font-bold text-slate-600">Schedule Date</label>
+              <input id="ord-date" type="date" required value="${escapeHtml(defaultDate)}" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+            </div>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Schedule Time</label>
+              <input id="ord-time" type="time" value="${escapeHtml(defaultTime)}" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="text-xs font-bold text-slate-600">Assigned Staff (optional)</label>
+              <select id="ord-staff" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-sm">
+                <option value="">Unassigned</option>
+                ${(db.staff || []).map(s => `<option value="${escapeHtml(s.name)}" ${(existing?.assignedStaff || '') === s.name ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Address / Landmark / Notes</label>
+              <input id="ord-notes" type="text" value="${existing ? escapeHtml(existing.notes || '') : ''}" placeholder="e.g. COD, deliver at side gate" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            </div>
+          </div>
+
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold hover:bg-slate-50">Cancel</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold">${existing ? 'Save Changes' : 'Create Order'}</button>
+          </div>
+        </form>
+      `, 'max-w-2xl');
+
+      renderOrderItemsBuilder();
+    }
+
+    function onOrderTypeSelectChange(type) {
+      const sel = document.getElementById('ord-status');
+      if (!sel) return;
+      const opts = type === 'Delivery'
+        ? ['Scheduled', 'On Delivery', 'Completed', 'Cancelled']
+        : ['Scheduled', 'Pick-up is Coming', 'Completed', 'Cancelled'];
+      const cur = sel.value;
+      sel.innerHTML = opts.map(st => `<option value="${st}" ${st === cur ? 'selected' : ''}>${st}</option>`).join('');
+    }
+
+    function saveOrder(e, orderId) {
+      e.preventDefault();
+      if (!Array.isArray(db.orders)) db.orders = [];
+      const type = document.getElementById('ord-type').value;
+      const status = document.getElementById('ord-status').value;
+      const customerName = (document.getElementById('ord-customer').value || '').trim();
+      const contact = (document.getElementById('ord-contact').value || '').trim();
+      const scheduleDate = document.getElementById('ord-date').value || todayStr();
+      const scheduleTime = document.getElementById('ord-time').value || '';
+      const deliveryFee = Number(document.getElementById('ord-fee')?.value || 0);
+      const assignedStaff = document.getElementById('ord-staff').value || '';
+      const notes = (document.getElementById('ord-notes').value || '').trim();
+
+      const items = modalOrderItems
+        .map(r => {
+          const name = String(r.name || '').trim();
+          const qty = Number(r.qty || 0);
+          const unit = r.unit || 'bag';
+          const unitPrice = Number(r.unitPrice || 0);
+          return { name, qty, unit, unitPrice, subtotal: qty * unitPrice };
+        })
+        .filter(it => it.name && it.qty > 0);
+
+      if (items.length === 0) {
+        return showToast('Please select at least one item with quantity > 0.', 'error');
+      }
+
+      if (!db.settings) db.settings = {};
+      if (!db.settings.itemPrices || typeof db.settings.itemPrices !== 'object') db.settings.itemPrices = {};
+      if (!Array.isArray(db.settings.customItems)) db.settings.customItems = [];
+      items.forEach(it => {
+        if (it.unitPrice > 0) db.settings.itemPrices[it.name] = it.unitPrice;
+        if (!DEFAULT_ITEMS.includes(it.name) && !db.settings.customItems.includes(it.name)) {
+          db.settings.customItems.push(it.name);
+        }
+      });
+
+      const itemsSubtotal = items.reduce((s, it) => s + it.subtotal, 0);
+      const amount = itemsSubtotal + deliveryFee;
+      const itemsSummary = items
+        .map(it => `${it.qty} ${it.unit} ${it.name}${it.unitPrice > 0 ? ` @ ${formatPHP(it.unitPrice)} = ${formatPHP(it.subtotal)}` : ''}`)
+        .join(', ');
+      const nowIso = new Date().toISOString();
+
+      if (orderId) {
+        const ord = db.orders.find(o => String(o.id) === String(orderId));
+        if (!ord) return;
+        Object.assign(ord, { type, status, customerName, contact, items, itemsSummary, itemsSubtotal, deliveryFee, scheduleDate, scheduleTime, amount, assignedStaff, notes, updatedAt: nowIso });
+        addLog('Orders', 'UPDATE', `Updated ${type} order for ${customerName} (${formatPHP(amount)} • ${status})`, true);
+        showToast('Order updated!', 'success');
+      } else {
+        db.orders.unshift({
+          id: uid('ORD'),
+          type, status, customerName, contact, items, itemsSummary, itemsSubtotal, deliveryFee,
+          scheduleDate, scheduleTime, amount, assignedStaff, notes,
+          acknowledgedBy: [],
+          timestamp: nowIso, updatedAt: nowIso
+        });
+        addLog('Orders', 'CREATE', `Added ${type} order for ${customerName} (${formatPHP(amount)} • ${scheduleDate}${scheduleTime ? ' ' + formatTime12Hr(scheduleTime) : ''})`, true);
+        showToast(`Order saved! Total: ${formatPHP(amount)}`, 'success');
+      }
+      closeModal();
+      if (currentUser?.role === 'staff') renderStaffDashboard();
+      else renderActiveTab();
+    }
+
+    function updateOrderStatus(orderId, newStatus) {
+      const ord = (db.orders || []).find(o => String(o.id) === String(orderId));
+      if (!ord) return;
+      ord.status = newStatus;
+      if (newStatus === 'On Delivery' || newStatus === 'Pick-up is Coming') {
+        ord.acknowledgedBy = [];
+      }
+      ord.updatedAt = new Date().toISOString();
+      addLog('Orders', 'STATUS', `${currentUser?.name || 'Admin'} set ${ord.type} order for ${ord.customerName} to "${newStatus}"`, true);
+      showToast(`Order marked as "${newStatus}"`, 'success');
+      if (currentUser?.role === 'staff') renderStaffDashboard();
+      else renderActiveTab();
+    }
+
+    function deleteOrder(orderId) {
+      const ord = (db.orders || []).find(o => String(o.id) === String(orderId));
+      if (!ord) return;
+      openConfirmModal(
+        'Delete Order?',
+        `Remove the ${ord.type} order for "${ord.customerName}"?`,
+        () => {
+          recordDeletedId('orders', orderId);
+          db.orders = (db.orders || []).filter(o => String(o.id) !== String(orderId));
+          addLog('Orders', 'DELETE', `Deleted ${ord.type} order for ${ord.customerName}`, true);
+          showToast('Order deleted.', 'info');
+          renderActiveTab();
+        }
+      );
+    }
+
+
+    function openManageItemsModal() {
+      const items = getAllStoreItems();
+      const customSet = new Set(Array.isArray(db.settings?.customItems) ? db.settings.customItems : []);
+      const prices = db.settings?.itemPrices || {};
+
+      openModal(`
+        <div class="p-6 space-y-5">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div class="flex items-center gap-2.5">
+              <div class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                <i data-lucide="package-plus" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h3 class="text-lg font-extrabold text-slate-900">Manage Store Items &amp; Prices</h3>
+                <p class="text-xs text-slate-500">Added items appear in Orders, Stock Movements, and Shipments.</p>
+              </div>
+            </div>
+            <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+
+          <form onsubmit="addStoreItem(event)" class="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 space-y-3">
+            <p class="text-xs font-extrabold uppercase tracking-wider text-emerald-800">Add New Item</p>
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <input id="new-item-name" type="text" required placeholder="e.g. Bawang, Luya, Sibuyas..." class="sm:col-span-6 px-3 py-2 rounded-xl border border-emerald-300 bg-white text-sm font-semibold" />
+              <input id="new-item-price" type="number" step="0.01" min="0" placeholder="Default Price (₱)" class="sm:col-span-3 px-3 py-2 rounded-xl border border-emerald-300 bg-white text-sm font-bold text-right" />
+              <button type="submit" class="sm:col-span-3 px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black flex items-center justify-center gap-1">
+                <i data-lucide="plus" class="w-4 h-4"></i> Add Item
+              </button>
+            </div>
+          </form>
+
+          <div class="space-y-2 max-h-80 overflow-y-auto pr-1">
+            ${items.map(name => {
+              const isCustom = customSet.has(name) && !DEFAULT_ITEMS.includes(name);
+              const p = prices[name] !== undefined && Number(prices[name]) > 0 ? Number(prices[name]).toFixed(2) : '';
+              return `
+                <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <div class="min-w-0 flex-1">
+                    <span class="text-sm font-bold text-slate-900">${escapeHtml(name)}</span>
+                    ${isCustom ? `<span class="ml-1.5 px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 text-[9px] font-black uppercase">Custom</span>` : ''}
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <input type="number" step="0.01" min="0" value="${p}" placeholder="₱ Price" onchange="updateStoreItemPrice(${JSON.stringify(name).replace(/"/g, '&quot;')}, this.value)" class="w-24 px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-bold text-right" />
+                    ${isCustom ? `<button type="button" onclick="deleteCustomStoreItem(${JSON.stringify(name).replace(/"/g, '&quot;')})" class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50" title="Remove item"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : `<span class="w-7"></span>`}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="flex justify-end pt-1">
+            <button type="button" onclick="closeModal()" class="px-5 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold">Done</button>
+          </div>
+        </div>
+      `, 'max-w-lg');
+    }
+
+    function addStoreItem(e) {
+      e.preventDefault();
+      const name = (document.getElementById('new-item-name')?.value || '').trim();
+      const priceVal = Number(document.getElementById('new-item-price')?.value || 0);
+      if (!name) return;
+      if (!db.settings) db.settings = {};
+      if (!Array.isArray(db.settings.customItems)) db.settings.customItems = [];
+      if (!db.settings.itemPrices || typeof db.settings.itemPrices !== 'object') db.settings.itemPrices = {};
+
+      const exists = getAllStoreItems().some(x => x.toLowerCase() === name.toLowerCase());
+      if (!exists) {
+        db.settings.customItems.push(name);
+      }
+      if (priceVal > 0) {
+        db.settings.itemPrices[name] = priceVal;
+      }
+      addLog('Items', 'ADD', `Added item "${name}"${priceVal > 0 ? ` (default price ${formatPHP(priceVal)})` : ''}`, true);
+      showToast(`"${name}" added to item list!`, 'success');
+      openManageItemsModal();
+    }
+
+    function updateStoreItemPrice(name, val) {
+      if (!db.settings) db.settings = {};
+      if (!db.settings.itemPrices || typeof db.settings.itemPrices !== 'object') db.settings.itemPrices = {};
+      const num = Number(val || 0);
+      if (num > 0) db.settings.itemPrices[name] = num;
+      else delete db.settings.itemPrices[name];
+      addLog('Items', 'PRICE', `Updated default price for "${name}" to ${num > 0 ? formatPHP(num) : 'blank'}`, true);
+      showToast(`Price updated for ${name}`, 'success');
+    }
+
+    function deleteCustomStoreItem(name) {
+      if (!Array.isArray(db.settings?.customItems)) return;
+      db.settings.customItems = db.settings.customItems.filter(x => x !== name);
+      addLog('Items', 'DELETE', `Removed custom item "${name}" from selection list`, true);
+      showToast(`Removed "${name}"`, 'info');
+      openManageItemsModal();
+    }
+
+    function renderOrdersTab(container) {
+      const allOrders = Array.isArray(db.orders) ? db.orders : [];
+      const filtered = allOrders
+        .filter(o => {
+          const md = !orderDateFilter || o.scheduleDate === orderDateFilter;
+          const mt = orderTypeFilter === 'ALL' || o.type === orderTypeFilter;
+          const ms = orderStatusFilter === 'ALL'
+            ? true
+            : (orderStatusFilter === 'ACTIVE'
+              ? (o.status !== 'Completed' && o.status !== 'Cancelled')
+              : o.status === orderStatusFilter);
+          return md && mt && ms;
+        })
+        .slice()
+        .sort((a, b) => String(a.scheduleDate || '').localeCompare(String(b.scheduleDate || '')) || String(a.scheduleTime || '').localeCompare(String(b.scheduleTime || '')));
+
+      const scheduledCount = filtered.filter(o => o.status === 'Scheduled').length;
+      const onDeliveryCount = filtered.filter(o => o.status === 'On Delivery').length;
+      const pickupComingCount = filtered.filter(o => o.status === 'Pick-up is Coming').length;
+      const completedCount = filtered.filter(o => o.status === 'Completed').length;
+
+      container.innerHTML = `
+        <div class="space-y-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-2xl font-extrabold text-slate-900">Orders — Delivery &amp; Pick-up</h2>
+              <p class="text-sm text-slate-500">Track delivery schedules, pick-up arrivals, and live fulfillment status.</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="openManageItemsModal()" class="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                <i data-lucide="package-plus" class="w-4 h-4 text-emerald-700"></i> Manage Items
+              </button>
+              <button onclick="openOrderModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                <i data-lucide="plus" class="w-4 h-4"></i> New Order
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-slate-400">Scheduled</p><p class="text-2xl font-black text-slate-900 mt-1">${scheduledCount}</p></div>
+            <div class="bg-amber-50 rounded-2xl p-4 border border-amber-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-amber-700">On Delivery</p><p class="text-2xl font-black text-amber-800 mt-1">${onDeliveryCount}</p></div>
+            <div class="bg-sky-50 rounded-2xl p-4 border border-sky-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-sky-700">Pick-up is Coming</p><p class="text-2xl font-black text-sky-800 mt-1">${pickupComingCount}</p></div>
+            <div class="bg-emerald-50 rounded-2xl p-4 border border-emerald-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-emerald-700">Completed</p><p class="text-2xl font-black text-emerald-800 mt-1">${completedCount}</p></div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2.5 bg-white p-4 rounded-2xl border border-slate-200">
+            <input type="date" value="${escapeHtml(orderDateFilter)}" onchange="orderDateFilter=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+            <button onclick="orderDateFilter=todayStr(); renderActiveTab();" class="px-3 py-1.5 rounded-xl text-xs font-bold border ${orderDateFilter === todayStr() ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">Today</button>
+            <button onclick="orderDateFilter=''; renderActiveTab();" class="px-3 py-1.5 rounded-xl text-xs font-bold border ${!orderDateFilter ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">All Dates</button>
+            <select onchange="orderTypeFilter=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
+              <option value="ALL" ${orderTypeFilter === 'ALL' ? 'selected' : ''}>All Types</option>
+              <option value="Delivery" ${orderTypeFilter === 'Delivery' ? 'selected' : ''}>Delivery</option>
+              <option value="Pick-up" ${orderTypeFilter === 'Pick-up' ? 'selected' : ''}>Pick-up</option>
+            </select>
+            <select onchange="orderStatusFilter=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
+              <option value="ALL" ${orderStatusFilter === 'ALL' ? 'selected' : ''}>All Statuses</option>
+              <option value="ACTIVE" ${orderStatusFilter === 'ACTIVE' ? 'selected' : ''}>Active Only</option>
+              <option value="Scheduled" ${orderStatusFilter === 'Scheduled' ? 'selected' : ''}>Scheduled</option>
+              <option value="On Delivery" ${orderStatusFilter === 'On Delivery' ? 'selected' : ''}>On Delivery</option>
+              <option value="Pick-up is Coming" ${orderStatusFilter === 'Pick-up is Coming' ? 'selected' : ''}>Pick-up is Coming</option>
+              <option value="Completed" ${orderStatusFilter === 'Completed' ? 'selected' : ''}>Completed</option>
+              <option value="Cancelled" ${orderStatusFilter === 'Cancelled' ? 'selected' : ''}>Cancelled</option>
+            </select>
+          </div>
+
+          <div class="space-y-3">
+            ${filtered.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-slate-200 p-10 text-center text-sm text-slate-400">
+                No delivery or pick-up orders found for this filter. Click <strong>New Order</strong> to add one.
+              </div>
+            ` : filtered.map(o => {
+              const isDel = o.type === 'Delivery';
+              const isDone = o.status === 'Completed' || o.status === 'Cancelled';
+              const cardBorder = o.status === 'On Delivery'
+                ? 'border-amber-300 bg-amber-50/30'
+                : o.status === 'Pick-up is Coming'
+                  ? 'border-sky-300 bg-sky-50/30'
+                  : 'border-slate-200 bg-white';
+              return `
+                <div class="rounded-2xl border-2 ${cardBorder} p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div class="space-y-1.5 min-w-0">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase ${isDel ? 'bg-indigo-100 text-indigo-800' : 'bg-teal-100 text-teal-800'}">${escapeHtml(o.type)}</span>
+                      ${orderStatusBadgeHtml(o.status, o.type)}
+                      <span class="text-xs font-bold text-slate-500 flex items-center gap-1">
+                        <i data-lucide="calendar-clock" class="w-3.5 h-3.5"></i>
+                        ${escapeHtml(o.scheduleDate)}${o.scheduleTime ? ' • ' + escapeHtml(formatTime12Hr(o.scheduleTime)) : ''}
+                      </span>
+                      ${Number(o.amount || 0) > 0 ? `<span class="text-xs font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg">${formatPHP(o.amount)}</span>` : ''}
+                    </div>
+                    <h3 class="text-base font-extrabold text-slate-900">${escapeHtml(o.customerName)} ${o.contact ? `<span class="text-xs font-semibold text-slate-500 ml-1">(${escapeHtml(o.contact)})</span>` : ''}</h3>
+                    <div class="max-w-2xl">${renderOrderItemsListHtml(o, true)}</div>
+                    ${(o.assignedStaff || o.notes) ? `<p class="text-xs text-slate-500">${o.assignedStaff ? `<strong>Assigned:</strong> ${escapeHtml(o.assignedStaff)}` : ''}${o.assignedStaff && o.notes ? ' • ' : ''}${o.notes ? escapeHtml(o.notes) : ''}</p>` : ''}
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    ${!isDone && o.status === 'Scheduled' ? `
+                      <button onclick="updateOrderStatus('${escapeHtml(o.id)}', '${isDel ? 'On Delivery' : 'Pick-up is Coming'}')" class="px-3.5 py-2 rounded-xl text-xs font-black shadow-sm ${isDel ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-sky-600 hover:bg-sky-700 text-white'}">
+                        ${isDel ? 'Mark On Delivery' : 'Pick-up is Coming'}
+                      </button>
+                    ` : ''}
+                    ${!isDone ? `
+                      <button onclick="updateOrderStatus('${escapeHtml(o.id)}', 'Completed')" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black shadow-sm">
+                        Mark Completed
+                      </button>
+                    ` : ''}
+                    <button onclick="openOrderModal('${escapeHtml(o.id)}')" class="p-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600" title="Edit Order"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                    <button onclick="deleteOrder('${escapeHtml(o.id)}')" class="p-2 rounded-xl border border-slate-200 bg-white hover:bg-rose-50 text-rose-600" title="Delete Order"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
     }
 
     function renderBackupTab(container) {
