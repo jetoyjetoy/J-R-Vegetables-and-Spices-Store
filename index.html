@@ -2500,9 +2500,21 @@
       }, 1000);
     }
 
+    function isOrderAssignedToStaff(order, staffId) {
+      const assigned = String(order?.assignedStaff || '').trim();
+      if (!assigned) return true; // All Staff
+      const staffObj = (db.staff || []).find(s => String(s.id) === String(staffId));
+      const staffName = String(staffObj?.name || currentUser?.name || '').trim().toLowerCase();
+      return staffName === assigned.toLowerCase();
+    }
+
     function acknowledgeOrder(orderId, staffId, fromForcedModal = false) {
       const ord = (db.orders || []).find(o => String(o.id) === String(orderId));
       if (!ord) return;
+      if (!isOrderAssignedToStaff(ord, staffId)) {
+        showToast(`This order is assigned to ${ord.assignedStaff}.`, 'warning');
+        return;
+      }
       const ack = new Set(Array.isArray(ord.acknowledgedBy) ? ord.acknowledgedBy : []);
       const details = Array.isArray(ord.ackDetails) ? ord.ackDetails : [];
       const staffObj = (db.staff || []).find(s => String(s.id) === String(staffId));
@@ -2527,6 +2539,10 @@
     function staffConfirmOrderReceivedByCustomer(orderId, staffId) {
       const ord = (db.orders || []).find(o => String(o.id) === String(orderId));
       if (!ord) return;
+      if (!isOrderAssignedToStaff(ord, staffId)) {
+        showToast(`Only ${ord.assignedStaff} can confirm receipt for this order.`, 'warning');
+        return;
+      }
       const staffObj = (db.staff || []).find(s => String(s.id) === String(staffId));
       const staffName = staffObj?.name || currentUser?.name || staffId;
       openConfirmModal(
@@ -2550,6 +2566,10 @@
     function staffMarkOrderOnDelivery(orderId, staffId) {
       const ord = (db.orders || []).find(o => String(o.id) === String(orderId));
       if (!ord || ord.type !== 'Delivery') return;
+      if (!isOrderAssignedToStaff(ord, staffId)) {
+        showToast(`Only ${ord.assignedStaff} can mark this order Out for Delivery.`, 'warning');
+        return;
+      }
       const staffObj = (db.staff || []).find(s => String(s.id) === String(staffId));
       const staffName = staffObj?.name || currentUser?.name || staffId;
       openConfirmModal(
@@ -2922,6 +2942,39 @@
               </div>
             </div>
           ` : ''}
+
+          ${(() => {
+            const dashOrders = (db.orders || [])
+              .filter(o => o.scheduleDate === dashboardDate || (o.status !== 'Completed' && o.status !== 'Cancelled'))
+              .slice()
+              .sort((a, b) => String(a.scheduleDate || '').localeCompare(String(b.scheduleDate || '')) || String(a.scheduleTime || '').localeCompare(String(b.scheduleTime || '')));
+            if (dashOrders.length === 0) return '';
+            return `
+              <div class="bg-white rounded-2xl border border-indigo-200 shadow-sm overflow-hidden">
+                <div class="px-5 py-3.5 border-b border-indigo-100 bg-indigo-50/60 flex items-center justify-between gap-2">
+                  <h3 class="font-bold text-indigo-950 flex items-center gap-2">
+                    <i data-lucide="truck" class="w-4 h-4 text-indigo-600"></i> Delivery &amp; Pick-up Orders (${dashOrders.length})
+                  </h3>
+                  <button onclick="switchTab('orders')" class="text-xs font-bold text-indigo-700 hover:underline">Manage Orders →</button>
+                </div>
+                <div class="divide-y divide-slate-100">
+                  ${dashOrders.slice(0, 6).map(o => `
+                    <div class="p-4 space-y-1.5">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${o.type === 'Delivery' ? 'bg-indigo-100 text-indigo-800' : 'bg-teal-100 text-teal-800'}">${escapeHtml(o.type)}</span>
+                          ${orderStatusBadgeHtml(o.status, o.type)}
+                          <span class="font-extrabold text-slate-900 text-sm">${escapeHtml(o.customerName)}</span>
+                        </div>
+                        <span class="text-xs font-bold text-slate-500">${escapeHtml(o.scheduleDate)}${o.scheduleTime ? ' • ' + escapeHtml(formatTime12Hr(o.scheduleTime)) : ''}</span>
+                      </div>
+                      ${renderOrderAckStatusHtml(o)}
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            `;
+          })()}
 
           <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
@@ -3365,6 +3418,8 @@
                         ? (isDel ? 'bg-amber-100 text-amber-900 border-amber-300 animate-pulse' : 'bg-sky-100 text-sky-900 border-sky-300 animate-pulse')
                         : 'bg-slate-100 text-slate-700 border-slate-200';
                       const isOrderAck = Array.isArray(o.acknowledgedBy) && o.acknowledgedBy.includes(staff.id);
+                      const isAssignedToMe = isOrderAssignedToStaff(o, staff.id);
+                      const assignedLabel = String(o.assignedStaff || '').trim();
                       return `
                         <div class="p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${isLive ? (isDel ? 'bg-amber-50/40' : 'bg-sky-50/40') : ''}">
                           <div class="space-y-2 min-w-0 flex-1">
@@ -3379,19 +3434,25 @@
                             ${o.notes ? `<p class="text-xs text-slate-600 pt-0.5"><strong>Notes:</strong> ${escapeHtml(o.notes)}</p>` : ''}
                           </div>
                           <div class="flex flex-col gap-2 shrink-0">
-                            ${!isOrderAck
-                              ? `<button type="button" onclick="acknowledgeOrder('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}', false)" class="px-3.5 py-2 rounded-xl text-xs font-black shadow-sm ${isDel ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-sky-600 hover:bg-sky-700 text-white'} inline-flex items-center justify-center gap-1.5"><i data-lucide="check" class="w-3.5 h-3.5"></i> Mark Received</button>`
-                              : `<span class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-bold"><i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-600"></i> Noted</span>`}
-                            ${(isDel && o.status === 'Scheduled') ? `
-                              <button type="button" onclick="staffMarkOrderOnDelivery('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}')" class="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black shadow-md inline-flex items-center justify-center gap-1.5">
-                                <i data-lucide="truck" class="w-4 h-4"></i> Out for Delivery
-                              </button>
-                            ` : ''}
-                            ${(o.status === 'On Delivery' || o.status === 'Pick-up is Coming') ? `
-                              <button type="button" onclick="staffConfirmOrderReceivedByCustomer('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}')" class="px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black shadow-md inline-flex items-center justify-center gap-1.5">
-                                <i data-lucide="package-check" class="w-4 h-4"></i> Customer Received
-                              </button>
-                            ` : ''}
+                            ${!isAssignedToMe ? `
+                              <span class="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 text-slate-500 border border-slate-200 text-xs font-bold">
+                                <i data-lucide="lock" class="w-3.5 h-3.5"></i> Assigned to ${escapeHtml(assignedLabel)}
+                              </span>
+                            ` : `
+                              ${!isOrderAck
+                                ? `<button type="button" onclick="acknowledgeOrder('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}', false)" class="px-3.5 py-2 rounded-xl text-xs font-black shadow-sm ${isDel ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-sky-600 hover:bg-sky-700 text-white'} inline-flex items-center justify-center gap-1.5"><i data-lucide="check" class="w-3.5 h-3.5"></i> Mark Received</button>`
+                                : `<span class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-bold"><i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-600"></i> Noted</span>`}
+                              ${(isDel && o.status === 'Scheduled') ? `
+                                <button type="button" onclick="staffMarkOrderOnDelivery('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}')" class="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black shadow-md inline-flex items-center justify-center gap-1.5">
+                                  <i data-lucide="truck" class="w-4 h-4"></i> Out for Delivery
+                                </button>
+                              ` : ''}
+                              ${(o.status === 'On Delivery' || o.status === 'Pick-up is Coming') ? `
+                                <button type="button" onclick="staffConfirmOrderReceivedByCustomer('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}')" class="px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black shadow-md inline-flex items-center justify-center gap-1.5">
+                                  <i data-lucide="package-check" class="w-4 h-4"></i> Customer Received
+                                </button>
+                              ` : ''}
+                            `}
                           </div>
                         </div>
                       `;
@@ -5427,13 +5488,13 @@
       const assigned = String(order?.assignedStaff || '').trim();
       const targetStaff = (db.staff || []).filter(s => !assigned || String(s.name || '').toLowerCase() === assigned.toLowerCase());
       if (targetStaff.length === 0) return '';
-      const ackSet = new Set(Array.isArray(order?.acknowledgedBy) ? order.acknowledgedBy : []);
+      const ackSet = new Set((Array.isArray(order?.acknowledgedBy) ? order.acknowledgedBy : []).map(x => String(x)));
       const detailsMap = {};
       (Array.isArray(order?.ackDetails) ? order.ackDetails : []).forEach(d => {
-        detailsMap[String(d.staffId)] = d;
+        if (d && d.staffId !== undefined) detailsMap[String(d.staffId)] = d;
       });
-      const seenStaff = targetStaff.filter(s => ackSet.has(s.id));
-      const waitingStaff = targetStaff.filter(s => !ackSet.has(s.id));
+      const seenStaff = targetStaff.filter(s => ackSet.has(String(s.id)));
+      const waitingStaff = targetStaff.filter(s => !ackSet.has(String(s.id)));
       const fmtTime = (iso) => {
         if (!iso) return '';
         const dt = new Date(iso);
@@ -5441,23 +5502,30 @@
         return dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
       };
       const dispatchedBadge = (order?.dispatchedBy && order?.type === 'Delivery')
-        ? `<span class="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 font-black">Out for Delivery • by ${escapeHtml(order.dispatchedBy)}${fmtTime(order.dispatchedAt) ? ` (${fmtTime(order.dispatchedAt)})` : ''}</span>`
+        ? `<span class="px-2.5 py-0.5 rounded-full bg-amber-500 text-slate-950 font-black">Out for Delivery • by ${escapeHtml(order.dispatchedBy)}${fmtTime(order.dispatchedAt) ? ` (${fmtTime(order.dispatchedAt)})` : ''}</span>`
         : '';
       const completedBadge = (order?.status === 'Completed' && order?.completedBy)
-        ? `<span class="px-2 py-0.5 rounded-full bg-emerald-700 text-white font-black">Customer Received • by ${escapeHtml(order.completedBy)}${fmtTime(order.completedAt) ? ` (${fmtTime(order.completedAt)})` : ''}</span>`
+        ? `<span class="px-2.5 py-0.5 rounded-full bg-emerald-700 text-white font-black">Customer Received • by ${escapeHtml(order.completedBy)}${fmtTime(order.completedAt) ? ` (${fmtTime(order.completedAt)})` : ''}</span>`
         : '';
       return `
-        <div class="pt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-          ${dispatchedBadge}
-          ${completedBadge}
-          <span class="px-2 py-0.5 rounded-full font-black ${seenStaff.length === targetStaff.length ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}">
-            Received: ${seenStaff.length}/${targetStaff.length}
-          </span>
-          ${seenStaff.map(s => {
-            const t = fmtTime(detailsMap[String(s.id)]?.at);
-            return `<span class="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">✓ ${escapeHtml(s.name)}${t ? ` (${t})` : ''}</span>`;
-          }).join('')}
-          ${waitingStaff.map(s => `<span class="px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-500 font-semibold">Pending: ${escapeHtml(s.name)}</span>`).join('')}
+        <div class="mt-2 rounded-xl border ${seenStaff.length === targetStaff.length ? 'border-emerald-200 bg-emerald-50/50' : 'border-amber-200 bg-amber-50/50'} px-3 py-2 space-y-1.5 text-[11px]">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-black uppercase tracking-wider text-slate-600 flex items-center gap-1">
+              <i data-lucide="eye" class="w-3.5 h-3.5 text-emerald-700"></i>
+              Staff Seen / Read Receipts
+            </span>
+            <span class="px-2 py-0.5 rounded-full font-black ${seenStaff.length === targetStaff.length ? 'bg-emerald-700 text-white' : 'bg-amber-400 text-amber-950'}">
+              ${seenStaff.length}/${targetStaff.length} Seen
+            </span>
+          </div>
+          ${(dispatchedBadge || completedBadge) ? `<div class="flex flex-wrap items-center gap-1.5">${dispatchedBadge}${completedBadge}</div>` : ''}
+          <div class="flex flex-wrap items-center gap-1.5">
+            ${seenStaff.map(s => {
+              const t = fmtTime(detailsMap[String(s.id)]?.at);
+              return `<span class="px-2 py-0.5 rounded-full bg-white border border-emerald-300 text-emerald-800 font-bold">✓ ${escapeHtml(s.name)}${t ? ` (${t})` : ''}</span>`;
+            }).join('')}
+            ${waitingStaff.map(s => `<span class="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-500 font-semibold">Pending: ${escapeHtml(s.name)}</span>`).join('')}
+          </div>
         </div>
       `;
     }
@@ -5784,6 +5852,23 @@
       else renderActiveTab();
     }
 
+    function assignOrderStaff(orderId, staffName) {
+      if (currentUser?.role !== 'admin') {
+        return showToast('Only Admin can assign staff.', 'warning');
+      }
+      const ord = (db.orders || []).find(o => String(o.id) === String(orderId));
+      if (!ord) return;
+      const clean = String(staffName || '').trim();
+      if (String(ord.assignedStaff || '') === clean) return;
+      ord.assignedStaff = clean;
+      ord.acknowledgedBy = [];
+      ord.ackDetails = [];
+      ord.updatedAt = new Date().toISOString();
+      addLog('Orders', 'ASSIGN', `Assigned ${ord.type} order for "${ord.customerName}" to ${clean || 'All Staff'} (staff notified).`, true);
+      showToast(clean ? `Assigned to ${clean} — notification sent!` : 'Set to All Staff — everyone notified!', 'success');
+      renderActiveTab();
+    }
+
     function updateOrderStatus(orderId, newStatus) {
       if (currentUser?.role !== 'admin') {
         return showToast('Only Admin can update order status.', 'warning');
@@ -6012,6 +6097,15 @@
                     ${renderOrderAckStatusHtml(o)}
                   </div>
                   <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    ${!isDone ? `
+                      <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 text-[11px] font-bold text-indigo-900">
+                        <i data-lucide="user-check" class="w-3.5 h-3.5 text-indigo-600 shrink-0"></i>
+                        <select onchange="assignOrderStaff('${escapeHtml(o.id)}', this.value)" class="bg-transparent text-xs font-extrabold text-indigo-950 outline-none cursor-pointer">
+                          <option value="" ${!o.assignedStaff ? 'selected' : ''}>All Staff</option>
+                          ${(db.staff || []).map(s => `<option value="${escapeHtml(s.name)}" ${(o.assignedStaff || '') === s.name ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+                        </select>
+                      </label>
+                    ` : ''}
                     ${!isDone && o.status === 'Scheduled' ? `
                       <button onclick="updateOrderStatus('${escapeHtml(o.id)}', '${isDel ? 'On Delivery' : 'Pick-up is Coming'}')" class="px-3.5 py-2 rounded-xl text-xs font-black shadow-sm ${isDel ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-sky-600 hover:bg-sky-700 text-white'}">
                         ${isDel ? 'Mark On Delivery' : 'Pick-up is Coming'}
