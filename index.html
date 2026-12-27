@@ -687,6 +687,8 @@
     let payrollStart = firstDayOfMonthStr();
     let payrollEnd = todayStr();
     let daybookDateFilter = todayStr();
+    let selectedDaybookIds = new Set();
+    let selectedCashAuditIds = new Set();
     let daybookStaffFilter = 'ALL';
     let daybookStatusFilter = 'ALL';
     let auditSummaryRange = 'today';
@@ -2055,12 +2057,62 @@
       `, 'max-w-xl');
     }
 
+    function getDaybookSortTs(d) {
+      const rawTs = d?.timestamp || d?.submittedAt || d?.createdAt || d?.updatedAt || d?.processedAt || '';
+      const parsed = rawTs ? Date.parse(rawTs) : NaN;
+      if (!Number.isNaN(parsed)) return parsed;
+      const dateParsed = d?.date ? Date.parse(`${d.date}T00:00:00`) : NaN;
+      return !Number.isNaN(dateParsed) ? dateParsed : 0;
+    }
+
+    function getFilteredSortedDaybooks() {
+      const allEntries = (db.daybookEntries || []).map(normalizeDaybookEntry);
+      return allEntries
+        .filter(d => {
+          const md = !daybookDateFilter || d.date === daybookDateFilter;
+          const ms = daybookStaffFilter === 'ALL' || d.staffId === daybookStaffFilter;
+          const mst = daybookStatusFilter === 'ALL' || d.status === daybookStatusFilter;
+          return md && ms && mst;
+        })
+        .slice()
+        .sort((a, b) => {
+          const tsDiff = getDaybookSortTs(b) - getDaybookSortTs(a);
+          if (tsDiff !== 0) return tsDiff;
+          const dateDiff = String(b.date || '').localeCompare(String(a.date || ''));
+          if (dateDiff !== 0) return dateDiff;
+          return String(b.id || '').localeCompare(String(a.id || ''));
+        });
+    }
+
+    function toggleDaybookSelection(id, checked) {
+      const key = String(id);
+      if (checked) selectedDaybookIds.add(key);
+      else selectedDaybookIds.delete(key);
+      renderActiveTab();
+    }
+
+    function toggleSelectAllDaybook(checked) {
+      const visible = getFilteredSortedDaybooks();
+      if (checked) {
+        visible.forEach(d => selectedDaybookIds.add(String(d.id)));
+      } else {
+        visible.forEach(d => selectedDaybookIds.delete(String(d.id)));
+      }
+      renderActiveTab();
+    }
+
+    function clearDaybookSelection() {
+      selectedDaybookIds.clear();
+      renderActiveTab();
+    }
+
     function deleteDaybookEntry(id) {
       const target = (db.daybookEntries || []).find(d => String(d.id) === String(id));
       openConfirmModal(
         'Delete Daybook Entry?',
         `Delete daybook ${id}${target ? ` (${target.staffName}, ${target.date})` : ''} and its linked cash audit?`,
         () => {
+          selectedDaybookIds.delete(String(id));
           recordDeletedId('daybookEntries', id);
           db.daybookEntries = (db.daybookEntries || []).filter(d => String(d.id) !== String(id));
           removeLinkedCashAudit(id);
@@ -2071,18 +2123,41 @@
       );
     }
 
+    function deleteSelectedDaybookEntries() {
+      const visibleIds = new Set(getFilteredSortedDaybooks().map(d => String(d.id)));
+      const idsToDelete = [...selectedDaybookIds].filter(id => visibleIds.has(String(id)));
+      if (idsToDelete.length === 0) return showToast('No daybook entries selected.', 'warning');
+
+      openConfirmModal(
+        `Delete ${idsToDelete.length} Daybook Entry(ies)?`,
+        `This will permanently delete ${idsToDelete.length} selected daybook record(s) and their linked cash audits across all synced devices.`,
+        () => {
+          const idSet = new Set(idsToDelete.map(String));
+          idsToDelete.forEach(id => {
+            recordDeletedId('daybookEntries', id);
+            removeLinkedCashAudit(id);
+          });
+          db.daybookEntries = (db.daybookEntries || []).filter(d => !idSet.has(String(d.id)));
+          selectedDaybookIds.clear();
+          addLog('Cash Audit', 'DAYBOOK_BULK_DELETE', `Bulk deleted ${idsToDelete.length} daybook entry(ies): ${idsToDelete.slice(0, 10).join(', ')}${idsToDelete.length > 10 ? '...' : ''}`, true);
+          showToast(`Deleted ${idsToDelete.length} daybook entry(ies).`, 'info');
+          renderActiveTab();
+        },
+        `Delete ${idsToDelete.length}`
+      );
+    }
+
     function renderDaybookTab(container) {
       const allEntries = (db.daybookEntries || []).map(normalizeDaybookEntry);
       const pendingCount = allEntries.filter(d => d.status === 'Pending').length;
-      const list = allEntries
-        .filter(d => {
-          const md = !daybookDateFilter || d.date === daybookDateFilter;
-          const ms = daybookStaffFilter === 'ALL' || d.staffId === daybookStaffFilter;
-          const mst = daybookStatusFilter === 'ALL' || d.status === daybookStatusFilter;
-          return md && ms && mst;
-        })
-        .slice()
-        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0));
+      const list = getFilteredSortedDaybooks();
+
+      const visibleIdSet = new Set(list.map(d => String(d.id)));
+      [...selectedDaybookIds].forEach(id => {
+        if (!visibleIdSet.has(String(id))) selectedDaybookIds.delete(id);
+      });
+      const selectedCount = selectedDaybookIds.size;
+      const allVisibleSelected = list.length > 0 && selectedCount === list.length;
 
       const approvedList = list.filter(d => d.status === 'Approved');
       const totalCash = approvedList.reduce((s, d) => s + Number(d.cashCounted || 0), 0);
@@ -2098,7 +2173,7 @@
                 Daybook &amp; Collection
                 ${pendingCount > 0 ? `<span class="px-2.5 py-0.5 rounded-full text-xs font-black bg-amber-400 text-amber-950">${pendingCount} Pending Approval</span>` : ''}
               </h2>
-              <p class="text-sm text-slate-500">Staff counts sent for approval are based on <strong>Vyapar Daybook</strong> expected collection.</p>
+              <p class="text-sm text-slate-500">Newest entries appear first. Staff counts sent for approval are based on <strong>Vyapar Daybook</strong> expected collection.</p>
             </div>
             <div class="flex flex-wrap gap-2">
               <button onclick="openDaybookModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
@@ -2113,25 +2188,39 @@
             <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-slate-400">Approved Variance</p><p class="text-xl font-black ${totalVariance < 0 ? 'text-rose-600' : totalVariance > 0 ? 'text-emerald-700' : 'text-blue-600'} mt-1">${formatPHP(totalVariance)}</p></div>
           </div>
           <div class="flex flex-wrap items-center gap-3 bg-white p-4 rounded-2xl border border-slate-200">
-            <input type="date" value="${escapeHtml(daybookDateFilter)}" onchange="daybookDateFilter=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 text-sm font-semibold" />
-            <button onclick="daybookDateFilter=todayStr(); renderActiveTab();" class="px-3 py-1.5 rounded-xl text-xs font-bold border ${daybookDateFilter === todayStr() ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">Today</button>
-            <button onclick="daybookDateFilter=''; renderActiveTab();" class="px-3 py-1.5 rounded-xl text-xs font-bold border ${!daybookDateFilter ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">All Dates</button>
-            <select onchange="daybookStaffFilter=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
+            <input type="date" value="${escapeHtml(daybookDateFilter)}" onchange="daybookDateFilter=this.value; selectedDaybookIds.clear(); renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+            <button onclick="daybookDateFilter=todayStr(); selectedDaybookIds.clear(); renderActiveTab();" class="px-3 py-1.5 rounded-xl text-xs font-bold border ${daybookDateFilter === todayStr() ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">Today</button>
+            <button onclick="daybookDateFilter=''; selectedDaybookIds.clear(); renderActiveTab();" class="px-3 py-1.5 rounded-xl text-xs font-bold border ${!daybookDateFilter ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">All Dates</button>
+            <select onchange="daybookStaffFilter=this.value; selectedDaybookIds.clear(); renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
               <option value="ALL" ${daybookStaffFilter === 'ALL' ? 'selected' : ''}>All Staff</option>
               ${db.staff.map(s => `<option value="${s.id}" ${daybookStaffFilter === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
             </select>
-            <select onchange="daybookStatusFilter=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
+            <select onchange="daybookStatusFilter=this.value; selectedDaybookIds.clear(); renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
               <option value="ALL" ${daybookStatusFilter === 'ALL' ? 'selected' : ''}>All Statuses</option>
               <option value="Pending" ${daybookStatusFilter === 'Pending' ? 'selected' : ''}>Pending</option>
               <option value="Approved" ${daybookStatusFilter === 'Approved' ? 'selected' : ''}>Approved</option>
               <option value="Rejected" ${daybookStatusFilter === 'Rejected' ? 'selected' : ''}>Rejected</option>
             </select>
           </div>
+          ${selectedCount > 0 ? `
+            <div class="flex flex-wrap items-center justify-between gap-3 bg-rose-50 border border-rose-200 rounded-2xl px-4 py-3">
+              <p class="text-sm font-bold text-rose-900">${selectedCount} daybook entr${selectedCount === 1 ? 'y' : 'ies'} selected</p>
+              <div class="flex items-center gap-2">
+                <button type="button" onclick="clearDaybookSelection()" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-bold hover:bg-slate-50">Clear Selection</button>
+                <button type="button" onclick="deleteSelectedDaybookEntries()" class="px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm">
+                  <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Delete Selected (${selectedCount})
+                </button>
+              </div>
+            </div>
+          ` : ''}
           <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             <div class="overflow-x-auto">
               <table class="w-full text-sm">
                 <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100">
                   <tr>
+                    <th class="px-4 py-3 w-10 text-center">
+                      <input type="checkbox" ${allVisibleSelected ? 'checked' : ''} ${list.length === 0 ? 'disabled' : ''} onchange="toggleSelectAllDaybook(this.checked)" title="Select All" class="w-4 h-4 accent-emerald-700 rounded cursor-pointer" />
+                    </th>
                     <th class="text-left px-4 py-3">Date / Shift</th>
                     <th class="text-left px-4 py-3">Staff</th>
                     <th class="text-right px-4 py-3">Cash Bills</th>
@@ -2142,15 +2231,19 @@
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100">
-                  ${list.length === 0 ? '<tr><td colspan="7" class="px-4 py-8 text-center text-slate-400 text-xs">No daybook entries found.</td></tr>' : list.map(d => {
+                  ${list.length === 0 ? '<tr><td colspan="8" class="px-4 py-8 text-center text-slate-400 text-xs">No daybook entries found.</td></tr>' : list.map(d => {
                     const v = Number(d.variance || 0);
+                    const isChecked = selectedDaybookIds.has(String(d.id));
                     const stBadge = d.status === 'Approved'
                       ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">Approved</span>'
                       : d.status === 'Rejected'
                         ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700">Rejected</span>'
                         : '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">Pending</span>';
                     return `
-                      <tr>
+                      <tr class="${isChecked ? 'bg-rose-50/40' : ''}">
+                        <td class="px-4 py-3 text-center">
+                          <input type="checkbox" ${isChecked ? 'checked' : ''} onchange="toggleDaybookSelection('${d.id}', this.checked)" class="w-4 h-4 accent-emerald-700 rounded cursor-pointer" />
+                        </td>
                         <td class="px-4 py-3 whitespace-nowrap"><div class="font-bold text-slate-800">${escapeHtml(d.date)}</div><div class="text-[11px] text-slate-400">${escapeHtml(d.shift || 'Closing')}</div></td>
                         <td class="px-4 py-3 font-bold"><div>${escapeHtml(d.staffName)}</div>${d.adminNote ? `<div class="text-[11px] text-slate-500 font-normal truncate max-w-[180px]" title="${escapeHtml(d.adminNote)}">${escapeHtml(d.adminNote)}</div>` : ''}</td>
                         <td class="px-4 py-3 text-right font-semibold text-emerald-700">${formatPHP(d.cashCounted)}</td>
@@ -5018,18 +5111,63 @@
             </div>
           </section>
 
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div class="overflow-x-auto">
-              <table class="w-full text-sm">
-                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100"><tr><th class="text-left px-4 py-3">Date</th><th class="text-left px-4 py-3">Source / Staff</th><th class="text-right px-4 py-3">Expected</th><th class="text-right px-4 py-3">Actual Bills</th><th class="text-right px-4 py-3">Variance</th><th class="text-right px-4 py-3">Actions</th></tr></thead>
-                <tbody class="divide-y divide-slate-100">${db.cashAudits.length === 0 ? '<tr><td colspan="6" class="px-4 py-8 text-center text-slate-400 text-xs">No cash audits recorded.</td></tr>' : db.cashAudits.map(a => {
-                  const v = Number(a.variance || 0);
-                  const isDbk = a.source === 'daybook' || Boolean(a.daybookId);
-                  return `<tr><td class="px-4 py-3 whitespace-nowrap">${escapeHtml(a.date)}</td><td class="px-4 py-3">${isDbk ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold mr-1">DAYBOOK</span>` : `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold mr-1">FINAL AUDIT</span>`}<span class="font-semibold">${escapeHtml(a.staffName || a.auditor || 'Admin')}</span></td><td class="px-4 py-3 text-right">${formatPHP(a.expectedCash)}</td><td class="px-4 py-3 text-right font-bold">${formatPHP(a.actualCash)}</td><td class="px-4 py-3 text-right font-bold ${v < 0 ? 'text-red-600' : v > 0 ? 'text-emerald-700' : 'text-blue-600'}">${v > 0 ? '+' : ''}${formatPHP(v)}</td><td class="px-4 py-3 text-right whitespace-nowrap"><button onclick="viewAuditDenomsModal('${a.id}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold mr-1">Bills</button><button onclick="deleteCashAudit('${a.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td></tr>`;
-                }).join('')}</tbody>
-              </table>
-            </div>
-          </div>
+          ${(() => {
+            const sortedAudits = getSortedCashAudits();
+            const visibleIdSet = new Set(sortedAudits.map(a => String(a.id)));
+            [...selectedCashAuditIds].forEach(id => {
+              if (!visibleIdSet.has(String(id))) selectedCashAuditIds.delete(id);
+            });
+            const selCount = selectedCashAuditIds.size;
+            const allSelected = sortedAudits.length > 0 && selCount === sortedAudits.length;
+            return `
+              ${selCount > 0 ? `
+                <div class="flex flex-wrap items-center justify-between gap-3 bg-rose-50 border border-rose-200 rounded-2xl px-4 py-3">
+                  <p class="text-sm font-bold text-rose-900">${selCount} cash audit record${selCount === 1 ? '' : 's'} selected</p>
+                  <div class="flex items-center gap-2">
+                    <button type="button" onclick="clearCashAuditSelection()" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-bold hover:bg-slate-50">Clear Selection</button>
+                    <button type="button" onclick="deleteSelectedCashAudits()" class="px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm">
+                      <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Delete Selected (${selCount})
+                    </button>
+                  </div>
+                </div>
+              ` : ''}
+              <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="overflow-x-auto">
+                  <table class="w-full text-sm">
+                    <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100">
+                      <tr>
+                        <th class="px-4 py-3 w-10 text-center">
+                          <input type="checkbox" ${allSelected ? 'checked' : ''} ${sortedAudits.length === 0 ? 'disabled' : ''} onchange="toggleSelectAllCashAudits(this.checked)" title="Select All" class="w-4 h-4 accent-emerald-700 rounded cursor-pointer" />
+                        </th>
+                        <th class="text-left px-4 py-3">Date</th>
+                        <th class="text-left px-4 py-3">Source / Staff</th>
+                        <th class="text-right px-4 py-3">Expected</th>
+                        <th class="text-right px-4 py-3">Actual Bills</th>
+                        <th class="text-right px-4 py-3">Variance</th>
+                        <th class="text-right px-4 py-3">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">${sortedAudits.length === 0 ? '<tr><td colspan="7" class="px-4 py-8 text-center text-slate-400 text-xs">No cash audits recorded.</td></tr>' : sortedAudits.map(a => {
+                      const v = Number(a.variance || 0);
+                      const isDbk = a.source === 'daybook' || Boolean(a.daybookId);
+                      const isChecked = selectedCashAuditIds.has(String(a.id));
+                      return `<tr class="${isChecked ? 'bg-rose-50/40' : ''}">
+                        <td class="px-4 py-3 text-center">
+                          <input type="checkbox" ${isChecked ? 'checked' : ''} onchange="toggleCashAuditSelection('${a.id}', this.checked)" class="w-4 h-4 accent-emerald-700 rounded cursor-pointer" />
+                        </td>
+                        <td class="px-4 py-3 whitespace-nowrap">${escapeHtml(a.date)}</td>
+                        <td class="px-4 py-3">${isDbk ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold mr-1">DAYBOOK</span>` : `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold mr-1">FINAL AUDIT</span>`}<span class="font-semibold">${escapeHtml(a.staffName || a.auditor || 'Admin')}</span></td>
+                        <td class="px-4 py-3 text-right">${formatPHP(a.expectedCash)}</td>
+                        <td class="px-4 py-3 text-right font-bold">${formatPHP(a.actualCash)}</td>
+                        <td class="px-4 py-3 text-right font-bold ${v < 0 ? 'text-red-600' : v > 0 ? 'text-emerald-700' : 'text-blue-600'}">${v > 0 ? '+' : ''}${formatPHP(v)}</td>
+                        <td class="px-4 py-3 text-right whitespace-nowrap"><button onclick="viewAuditDenomsModal('${a.id}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold mr-1">Bills</button><button onclick="deleteCashAudit('${a.id}')" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td>
+                      </tr>`;
+                    }).join('')}</tbody>
+                  </table>
+                </div>
+              </div>
+            `;
+          })()}
         </div>
       `;
     }
@@ -5078,9 +5216,51 @@
       let actualCash = 0;
       document.querySelectorAll('.denom-input').forEach(inp => { const d = Number(inp.dataset.denom); const c = Math.max(0, Number(inp.value || 0)); if (c > 0) denominations[d] = c; actualCash += d * c; });
       const variance = actualCash - expectedCash;
-      db.cashAudits.unshift({ id: uid('AUD'), source: 'manual', date, staffName: 'Final Audit', auditor: currentUser.name, expectedCash, actualCash, variance, notes, denominations });
+      db.cashAudits.unshift({ id: uid('AUD'), source: 'manual', date, timestamp: new Date().toISOString(), staffName: 'Final Audit', auditor: currentUser.name, expectedCash, actualCash, variance, notes, denominations });
       addLog('Cash Audit', 'ADD', `Final Cash Audit ${date}: Actual ${formatPHP(actualCash)} vs Vyapar Cash in Hand ${formatPHP(expectedCash)} (${varianceStatusLabel(variance)} ${formatPHP(variance)}) | Bills: ${formatDenomSummary(denominations)}`);
       saveDB(); closeModal(); showToast('Final cash audit saved!', 'success'); renderActiveTab();
+    }
+
+    function getCashAuditSortTs(a) {
+      const rawTs = a?.timestamp || a?.updatedAt || a?.createdAt || '';
+      const parsed = rawTs ? Date.parse(rawTs) : NaN;
+      if (!Number.isNaN(parsed)) return parsed;
+      const dateParsed = a?.date ? Date.parse(`${a.date}T00:00:00`) : NaN;
+      return !Number.isNaN(dateParsed) ? dateParsed : 0;
+    }
+
+    function getSortedCashAudits() {
+      return (db.cashAudits || [])
+        .slice()
+        .sort((a, b) => {
+          const tsDiff = getCashAuditSortTs(b) - getCashAuditSortTs(a);
+          if (tsDiff !== 0) return tsDiff;
+          const dateDiff = String(b.date || '').localeCompare(String(a.date || ''));
+          if (dateDiff !== 0) return dateDiff;
+          return String(b.id || '').localeCompare(String(a.id || ''));
+        });
+    }
+
+    function toggleCashAuditSelection(id, checked) {
+      const key = String(id);
+      if (checked) selectedCashAuditIds.add(key);
+      else selectedCashAuditIds.delete(key);
+      renderActiveTab();
+    }
+
+    function toggleSelectAllCashAudits(checked) {
+      const visible = getSortedCashAudits();
+      if (checked) {
+        visible.forEach(a => selectedCashAuditIds.add(String(a.id)));
+      } else {
+        visible.forEach(a => selectedCashAuditIds.delete(String(a.id)));
+      }
+      renderActiveTab();
+    }
+
+    function clearCashAuditSelection() {
+      selectedCashAuditIds.clear();
+      renderActiveTab();
     }
 
     function deleteCashAudit(id) {
@@ -5088,12 +5268,34 @@
         'Delete Cash Audit?',
         `Delete cash audit record ${id}?`,
         () => {
+          selectedCashAuditIds.delete(String(id));
           recordDeletedId('cashAudits', id);
-          db.cashAudits = db.cashAudits.filter(a => a.id !== id);
+          db.cashAudits = db.cashAudits.filter(a => String(a.id) !== String(id));
           addLog('Cash Audit', 'DELETE', `Deleted cash audit ${id}`, true);
           showToast('Audit deleted.', 'info');
           renderActiveTab();
         }
+      );
+    }
+
+    function deleteSelectedCashAudits() {
+      const visibleIds = new Set(getSortedCashAudits().map(a => String(a.id)));
+      const idsToDelete = [...selectedCashAuditIds].filter(id => visibleIds.has(String(id)));
+      if (idsToDelete.length === 0) return showToast('No cash audit records selected.', 'warning');
+
+      openConfirmModal(
+        `Delete ${idsToDelete.length} Cash Audit Record(s)?`,
+        `This will permanently delete ${idsToDelete.length} selected cash audit record(s) across all synced devices.`,
+        () => {
+          const idSet = new Set(idsToDelete.map(String));
+          idsToDelete.forEach(id => recordDeletedId('cashAudits', id));
+          db.cashAudits = (db.cashAudits || []).filter(a => !idSet.has(String(a.id)));
+          selectedCashAuditIds.clear();
+          addLog('Cash Audit', 'BULK_DELETE', `Bulk deleted ${idsToDelete.length} cash audit record(s): ${idsToDelete.slice(0, 10).join(', ')}${idsToDelete.length > 10 ? '...' : ''}`, true);
+          showToast(`Deleted ${idsToDelete.length} cash audit record(s).`, 'info');
+          renderActiveTab();
+        },
+        `Delete ${idsToDelete.length}`
       );
     }
 
