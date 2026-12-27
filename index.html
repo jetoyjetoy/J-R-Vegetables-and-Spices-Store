@@ -1988,10 +1988,8 @@
               <button type="submit" class="w-full py-3.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl shadow-lg transition flex items-center justify-center gap-2">
                 <i data-lucide="log-in" class="w-4 h-4"></i> Sign In
               </button>
-              <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200 text-xs text-slate-600 space-y-1">
-                <p class="font-bold text-slate-700">Default Accounts (Editable by Admin):</p>
-                <p>• <strong>Admin:</strong> <code>admin</code> / <code>admin123</code></p>
-                <p>• <strong>Staff:</strong> <code>lendel</code>, <code>michelle</code>, <code>joey</code>, <code>joan</code>, <code>ronnel</code> / <code>1234</code></p>
+              <div class="bg-slate-50 rounded-xl p-3 border border-slate-200 text-xs text-slate-500 text-center">
+                Sign in with your assigned username and password. Contact Admin if you need help resetting your account.
               </div>
             </form>
           </div>
@@ -2030,6 +2028,88 @@
       inp.type = hidden ? 'text' : 'password';
       btn.innerHTML = `<i data-lucide="${hidden ? 'eye-off' : 'eye'}" class="w-4 h-4"></i>`;
       if (window.lucide) lucide.createIcons();
+    }
+
+    function openChangeAdminPasswordModal() {
+      const adminUser = (db.users || []).find(u => u.id === currentUser?.id || u.role === 'admin');
+      if (!adminUser) return showToast('Admin account not found.', 'error');
+      openModal(`
+        <form onsubmit="saveAdminPassword(event)" class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div class="flex items-center gap-2.5">
+              <div class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                <i data-lucide="key-round" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h3 class="text-lg font-extrabold text-slate-900">Change Admin Credentials</h3>
+                <p class="text-xs text-slate-500">Updates your login and syncs automatically to cloud.</p>
+              </div>
+            </div>
+            <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <div>
+            <label class="text-xs font-bold text-slate-600">Admin Username</label>
+            <input id="adm-new-user" type="text" required value="${escapeHtml(adminUser.username)}" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 outline-none" />
+          </div>
+          <div>
+            <label class="text-xs font-bold text-slate-600">Current Password</label>
+            <div class="relative mt-1">
+              <input id="adm-cur-pass" type="password" required placeholder="Enter current password" class="w-full pl-3 pr-10 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 outline-none" />
+              <button type="button" onclick="togglePasswordInput('adm-cur-pass', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"><i data-lucide="eye" class="w-4 h-4"></i></button>
+            </div>
+          </div>
+          <div>
+            <label class="text-xs font-bold text-slate-600">New Password</label>
+            <div class="relative mt-1">
+              <input id="adm-new-pass" type="password" required minlength="4" placeholder="At least 4 characters" class="w-full pl-3 pr-10 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 outline-none" />
+              <button type="button" onclick="togglePasswordInput('adm-new-pass', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"><i data-lucide="eye" class="w-4 h-4"></i></button>
+            </div>
+          </div>
+          <div>
+            <label class="text-xs font-bold text-slate-600">Confirm New Password</label>
+            <div class="relative mt-1">
+              <input id="adm-cnf-pass" type="password" required minlength="4" placeholder="Re-enter new password" class="w-full pl-3 pr-10 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 outline-none" />
+              <button type="button" onclick="togglePasswordInput('adm-cnf-pass', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"><i data-lucide="eye" class="w-4 h-4"></i></button>
+            </div>
+          </div>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold hover:bg-slate-50">Cancel</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold flex items-center gap-1.5">
+              <i data-lucide="save" class="w-4 h-4"></i> Update Password
+            </button>
+          </div>
+        </form>
+      `, 'max-w-md');
+    }
+
+    function saveAdminPassword(e) {
+      e.preventDefault();
+      const adminUser = (db.users || []).find(u => u.id === currentUser?.id || u.role === 'admin');
+      if (!adminUser) return showToast('Admin account not found.', 'error');
+
+      const newUsername = (document.getElementById('adm-new-user')?.value || '').trim();
+      const curPass = document.getElementById('adm-cur-pass')?.value || '';
+      const newPass = document.getElementById('adm-new-pass')?.value || '';
+      const cnfPass = document.getElementById('adm-cnf-pass')?.value || '';
+
+      if (!newUsername) return showToast('Username cannot be empty.', 'error');
+      const dup = (db.users || []).find(u => u.id !== adminUser.id && String(u.username).toLowerCase() === newUsername.toLowerCase());
+      if (dup) return showToast('That username is already used by another account.', 'error');
+      if (curPass !== adminUser.password) return showToast('Current password is incorrect.', 'error');
+      if (newPass.length < 4) return showToast('New password must be at least 4 characters.', 'error');
+      if (newPass !== cnfPass) return showToast('New passwords do not match.', 'error');
+
+      adminUser.username = newUsername;
+      adminUser.password = newPass;
+      adminUser.updatedAt = new Date().toISOString();
+      if (currentUser && currentUser.id === adminUser.id) {
+        currentUser.username = newUsername;
+        currentUser.password = newPass;
+      }
+
+      addLog('Security', 'ADMIN_PASSWORD_CHANGE', `Admin updated login credentials (username: ${newUsername}).`, true);
+      closeModal();
+      showToast('Admin password updated successfully!', 'success');
     }
 
     function toggleMaskedText(spanId, btn) {
@@ -2086,12 +2166,12 @@
 
       document.getElementById('app').innerHTML = `
         <div class="flex-1 flex flex-col lg:flex-row min-h-screen">
-          <aside class="hidden lg:flex lg:flex-col lg:w-64 bg-emerald-950 text-white shrink-0 sticky top-0 h-screen">
+          <aside class="hidden lg:flex lg:flex-col lg:w-64 bg-emerald-950 text-white shrink-0 sticky top-0 h-[100dvh]">
             <div class="p-5 border-b border-emerald-900 flex items-center gap-3">
               <div class="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center"><i data-lucide="sprout" class="w-6 h-6 text-emerald-300"></i></div>
               <div class="min-w-0"><h1 class="font-extrabold text-sm leading-tight truncate">J&amp;R Veg &amp; Spices</h1><p class="text-[11px] text-emerald-300 truncate">Admin Portal</p></div>
             </div>
-            <nav class="flex-1 p-3 space-y-1 overflow-y-auto">
+            <nav class="flex-1 min-h-0 p-3 space-y-1 overflow-y-auto">
               ${navItems.map(n => `
                 <button onclick="switchTab('${n.id}')" class="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${activeTab === n.id ? 'bg-emerald-600 text-white shadow' : 'text-emerald-100/80 hover:bg-emerald-900 hover:text-white'}">
                   <div class="flex items-center gap-3"><i data-lucide="${n.icon}" class="w-4 h-4 shrink-0"></i><span>${n.label}</span></div>
@@ -2101,13 +2181,17 @@
             </nav>
             <div class="p-4 border-t border-emerald-900 space-y-2">
               <div class="text-xs px-1"><p class="font-bold truncate">${escapeHtml(currentUser.name)}</p><p class="text-[10px] text-emerald-300 uppercase">Owner / Admin</p></div>
+              <button onclick="openChangeAdminPasswordModal()" class="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-xs font-semibold transition"><i data-lucide="key-round" class="w-3.5 h-3.5"></i> Change Password</button>
               <button onclick="logout()" class="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-emerald-900 hover:bg-red-600 text-xs font-semibold transition"><i data-lucide="log-out" class="w-3.5 h-3.5"></i> Sign Out</button>
             </div>
           </aside>
           <div class="flex-1 flex flex-col min-w-0 pb-20 lg:pb-8">
             <header class="lg:hidden sticky top-0 z-20 bg-emerald-900 text-white px-4 py-3 flex items-center justify-between shadow">
               <div class="flex items-center gap-2"><i data-lucide="sprout" class="w-5 h-5 text-emerald-300"></i><span class="font-bold text-sm">J&amp;R Veg &amp; Spices</span></div>
-              <button onclick="logout()" class="p-2 rounded-lg bg-emerald-800 hover:bg-red-600"><i data-lucide="log-out" class="w-4 h-4"></i></button>
+              <div class="flex items-center gap-1.5">
+                <button onclick="openChangeAdminPasswordModal()" title="Change Admin Password" class="p-2 rounded-lg bg-emerald-800 hover:bg-emerald-700"><i data-lucide="key-round" class="w-4 h-4"></i></button>
+                <button onclick="logout()" title="Sign Out" class="p-2 rounded-lg bg-emerald-800 hover:bg-red-600"><i data-lucide="log-out" class="w-4 h-4"></i></button>
+              </div>
             </header>
             <main id="main-content" class="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto"></main>
           </div>
@@ -4984,7 +5068,12 @@
         <div class="space-y-6">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div><h2 class="text-2xl font-extrabold text-slate-900">Backup, Restore &amp; Cloud Sync</h2><p class="text-sm text-slate-500">Sync across devices via Google Apps Script Web App with real-time tombstone deletion.</p></div>
-            <span class="cloud-sync-badge"></span>
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick="openChangeAdminPasswordModal()" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm">
+                <i data-lucide="key-round" class="w-4 h-4"></i> Change Admin Password
+              </button>
+              <span class="cloud-sync-badge"></span>
+            </div>
           </div>
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
