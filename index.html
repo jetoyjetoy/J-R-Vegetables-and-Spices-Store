@@ -91,7 +91,8 @@
       { name: 'Gcash', balance: 47821.82 }
     ];
     const TOMBSTONE_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
-    const CLOUD_LOG_CAP = 250;
+    const CLOUD_LOG_CAP = 120;
+    const SYNC_DIRTY_KEY = 'jr_veg_spices_sync_dirty_v1';
 
     let pendingConfirmAction = null;
 
@@ -706,10 +707,15 @@
     let logSearchRaf = null;
     let modalShipmentItems = [];
     let autoSyncTimer = null;
+    let syncRetryTimer = null;
+    let syncRetryCount = 0;
     let syncState = 'idle';
     let pendingCloudDirty = false;
+    let localMutationSeq = 0;
+    let lastSyncError = '';
     let autoPullTimer = null;
     let isSyncingNow = false;
+    let isPullingNow = false;
     let lastLocalMutationAt = 0;
     let staffClockTimer = null;
 
@@ -931,35 +937,122 @@
       return merged;
     }
 
+    function loadDirtyFlag() {
+      try {
+        pendingCloudDirty = localStorage.getItem(SYNC_DIRTY_KEY) === '1';
+      } catch (_) {
+        pendingCloudDirty = false;
+      }
+    }
+
+    function setCloudDirty(dirty) {
+      pendingCloudDirty = Boolean(dirty);
+      try {
+        if (pendingCloudDirty) localStorage.setItem(SYNC_DIRTY_KEY, '1');
+        else localStorage.removeItem(SYNC_DIRTY_KEY);
+      } catch (_) {}
+      updateSyncDiagnosticsUI();
+    }
+
+    async function fetchWithTimeout(url, options = {}, timeoutMs = 20000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, {
+          redirect: 'follow',
+          ...options,
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    function parseCloudResponseJson(raw) {
+      const remote = raw?.data && Array.isArray(raw.data.staff) ? raw.data : raw;
+      if (!remote || !Array.isArray(remote.staff) || !Array.isArray(remote.users)) return null;
+      return remote;
+    }
+
+    function updateSyncDiagnosticsUI() {
+      const queueEl = document.getElementById('cloud-queue-status');
+      if (queueEl) {
+        if (pendingCloudDirty) {
+          queueEl.className = 'text-amber-700 font-bold';
+          queueEl.textContent = 'Unsent local changes queued';
+        } else {
+          queueEl.className = 'text-emerald-700 font-bold';
+          queueEl.textContent = 'All changes saved & synced';
+        }
+      }
+      const errWrap = document.getElementById('cloud-error-wrap');
+      const errEl = document.getElementById('cloud-error-text');
+      if (errWrap && errEl) {
+        if (lastSyncError) {
+          errWrap.classList.remove('hidden');
+          errEl.textContent = lastSyncError;
+        } else {
+          errWrap.classList.add('hidden');
+          errEl.textContent = '';
+        }
+      }
+      const last = db?.settings?.lastSync ? new Date(db.settings.lastSync).toLocaleString() : 'Never';
+      document.querySelectorAll('.cloud-last-sync-text').forEach(el => {
+        el.textContent = last;
+      });
+    }
+
     function updateSyncStatusUI(state) {
       syncState = state;
       const badges = document.querySelectorAll('.cloud-sync-badge');
       const labelMap = {
         syncing: ['bg-amber-100 text-amber-800', 'bg-amber-500 animate-pulse', 'Syncing...'],
         synced:  ['bg-emerald-100 text-emerald-800', 'bg-emerald-500', pendingCloudDirty ? 'Queued' : 'Synced'],
-        offline: ['bg-red-100 text-red-700', 'bg-red-500', 'Offline (Queued)'],
+        offline: ['bg-red-100 text-red-700', 'bg-red-500', pendingCloudDirty ? 'Offline (Queued)' : 'Offline'],
         idle:    ['bg-slate-100 text-slate-600', 'bg-slate-400', pendingCloudDirty ? 'Pending' : 'Idle']
       };
       const [cls, dot, text] = labelMap[state] || labelMap.idle;
       badges.forEach(el => {
-        el.className = `cloud-sync-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold ${cls}`;
+        el.className = `cloud-sync-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer ${cls}`;
+        el.title = 'Click to sync now';
         el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${dot}"></span> ${text}`;
       });
+      updateSyncDiagnosticsUI();
+    }
+
+    function scheduleSyncRetry() {
+      if (syncRetryTimer) clearTimeout(syncRetryTimer);
+      if (!pendingCloudDirty || !navigator.onLine || !db?.settings?.cloudSyncUrl || db?.settings?.autoSync === false) return;
+      const delayMs = Math.min(60000, 3000 * Math.pow(2, syncRetryCount));
+      syncRetryCount = Math.min(syncRetryCount + 1, 5);
+      syncRetryTimer = setTimeout(() => {
+        if (pendingCloudDirty && navigator.onLine && !isSyncingNow) {
+          pushToCloudNow('retry');
+        }
+      }, delayMs);
     }
 
     async function pushToCloudNow(reason = 'manual') {
       const url = (db?.settings?.cloudSyncUrl || '').trim();
-      if (!url || !navigator.onLine) {
-        pendingCloudDirty = true;
+      if (!url) {
+        lastSyncError = 'No Google Apps Script URL saved.';
+        updateSyncStatusUI('idle');
+        return false;
+      }
+      if (!navigator.onLine) {
+        setCloudDirty(true);
+        lastSyncError = 'Device is offline. Changes will auto-sync when reconnected.';
         updateSyncStatusUI('offline');
         return false;
       }
       if (isSyncingNow) {
-        pendingCloudDirty = true;
+        setCloudDirty(true);
         return false;
       }
+
       isSyncingNow = true;
       updateSyncStatusUI('syncing');
+      const pushSeq = localMutationSeq;
 
       const norm = normalizeSchema(db);
       const sentDeleted = JSON.parse(JSON.stringify(norm.deletedIds));
@@ -981,16 +1074,17 @@
           }
         };
 
-        const res = await fetch(url, {
+        const res = await fetchWithTimeout(url, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify(payload)
-        });
+        }, 25000);
 
+        const text = await res.text();
         let json = null;
-        try { json = await res.json(); } catch (_) {}
+        try { json = JSON.parse(text); } catch (_) {}
 
-        if (json && json.ok === false) throw new Error(json.error || 'GAS POST error');
+        if (json && json.ok === false) throw new Error(json.error || 'Apps Script rejected POST');
         if (!res.ok && !json) throw new Error(`HTTP ${res.status}`);
 
         if (json && json.deletedIds && typeof json.deletedIds === 'object') {
@@ -1001,17 +1095,27 @@
           db.deletedIds = mergedDel;
         }
 
-        pendingCloudDirty = false;
+        syncRetryCount = 0;
+        if (syncRetryTimer) { clearTimeout(syncRetryTimer); syncRetryTimer = null; }
+        lastSyncError = '';
         db.settings.lastSync = json?.updatedAt || updatedAt;
+
+        const moreEditsHappened = localMutationSeq !== pushSeq;
+        setCloudDirty(moreEditsHappened);
         try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); } catch (_) {}
         updateSyncStatusUI('synced');
-        document.querySelectorAll('.cloud-last-sync-text').forEach(el => {
-          el.textContent = new Date(db.settings.lastSync).toLocaleString();
-        });
+
+        if (moreEditsHappened && db?.settings?.autoSync !== false) {
+          setTimeout(() => pushToCloudNow('followup'), 250);
+        }
         return true;
-      } catch (_) {
-        pendingCloudDirty = true;
+      } catch (err) {
+        setCloudDirty(true);
+        lastSyncError = err?.name === 'AbortError'
+          ? 'Upload timed out (slow connection). Will retry automatically.'
+          : (err?.message || 'Push failed. Check URL or connection.');
         updateSyncStatusUI('offline');
+        scheduleSyncRetry();
         return false;
       } finally {
         isSyncingNow = false;
@@ -1019,22 +1123,20 @@
     }
 
     function scheduleAutoSync(immediate = false) {
-      pendingCloudDirty = true;
+      localMutationSeq += 1;
+      setCloudDirty(true);
       lastLocalMutationAt = Date.now();
       if (!db?.settings?.cloudSyncUrl || db?.settings?.autoSync === false) return;
       if (autoSyncTimer) clearTimeout(autoSyncTimer);
       updateSyncStatusUI(navigator.onLine ? 'syncing' : 'offline');
 
       autoSyncTimer = setTimeout(() => {
-        pushToCloudNow('movement').then(ok => {
-          if (!ok && navigator.onLine && pendingCloudDirty) {
-            setTimeout(() => { if (pendingCloudDirty) pushToCloudNow('retry'); }, 5000);
-          }
-        });
-      }, immediate ? 150 : 900);
+        pushToCloudNow('movement');
+      }, immediate ? 150 : 750);
     }
 
     function loadDB() {
+      loadDirtyFlag();
       try {
         const raw = localStorage.getItem(STORE_KEY);
         if (!raw) {
@@ -1066,55 +1168,133 @@
       }
     }
 
-    async function backgroundPullCheck() {
+    async function backgroundPullCheck(force = false) {
       const url = (db?.settings?.cloudSyncUrl || '').trim();
-      if (!url || !navigator.onLine || isSyncingNow || pendingCloudDirty) return;
-      if (Date.now() - (lastLocalMutationAt || 0) < 12000) return;
+      if (!url || !navigator.onLine || isSyncingNow || isPullingNow) return false;
+      if (!force && (pendingCloudDirty || (Date.now() - (lastLocalMutationAt || 0) < 10000))) return false;
 
+      isPullingNow = true;
       try {
-        const res = await fetch(`${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`, { cache: 'no-store' });
+        const res = await fetchWithTimeout(
+          `${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`,
+          { cache: 'no-store' },
+          20000
+        );
         const raw = await res.json();
-        const remote = raw?.data && Array.isArray(raw.data.staff) ? raw.data : raw;
-        if (!remote || !Array.isArray(remote.staff) || !Array.isArray(remote.users)) return;
+        const remote = parseCloudResponseJson(raw);
+        if (!remote) return false;
 
-        const localUpdated = Date.parse(db?.settings?.lastSync || '') || 0;
-        const remoteUpdated = Date.parse(raw?.updatedAt || remote?.settings?.lastSync || '') || 0;
+        const localSyncIso = db?.settings?.lastSync || '';
+        const remoteSyncIso = raw?.updatedAt || remote?.settings?.lastSync || '';
+        const localUpdated = Date.parse(localSyncIso) || 0;
+        const remoteUpdated = Date.parse(remoteSyncIso) || 0;
         const remoteTopLog = remote.logs?.[0]?.id || '';
         const localTopLog = db?.logs?.[0]?.id || '';
 
-        if ((remoteUpdated > localUpdated + 1000) || (remoteTopLog && remoteTopLog !== localTopLog)) {
-          if (pendingCloudDirty || Date.now() - (lastLocalMutationAt || 0) < 12000) return;
+        const hasRemoteChanges =
+          force ||
+          (remoteUpdated > localUpdated + 500) ||
+          (remoteSyncIso && remoteSyncIso !== localSyncIso && remoteUpdated >= localUpdated) ||
+          (remoteTopLog && remoteTopLog !== localTopLog);
+
+        if (hasRemoteChanges) {
+          if (!force && pendingCloudDirty) return false;
           const prevUrl = db.settings.cloudSyncUrl;
           const prevAuto = db.settings.autoSync;
-          const syncIso = raw?.updatedAt || new Date().toISOString();
+          const syncIso = remoteSyncIso || new Date().toISOString();
           const prevDbkCount = (db.daybookEntries || []).length;
           const prevStkCount = (db.stockMovements || []).length;
+          const prevOrdCount = (db.orders || []).length;
+
           db = mergeClientWithRemote(db, remote, prevUrl, prevAuto, syncIso, raw?.deletedIds);
           try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); } catch (_) {}
+          lastSyncError = '';
           updateSyncStatusUI('synced');
-          showCloudConflictBanner(`Synced at ${new Date(syncIso).toLocaleTimeString()} (Daybook: ${prevDbkCount}→${(db.daybookEntries || []).length}, Stock: ${prevStkCount}→${(db.stockMovements || []).length}).`);
+
+          const newDbkCount = (db.daybookEntries || []).length;
+          const newStkCount = (db.stockMovements || []).length;
+          const newOrdCount = (db.orders || []).length;
+          if (!force && (newDbkCount !== prevDbkCount || newStkCount !== prevStkCount || newOrdCount !== prevOrdCount || remoteTopLog !== localTopLog)) {
+            showCloudConflictBanner(`Synced at ${new Date(syncIso).toLocaleTimeString()} (Daybook: ${prevDbkCount}→${newDbkCount}, Stock: ${prevStkCount}→${newStkCount}, Orders: ${prevOrdCount}→${newOrdCount}).`);
+          }
+
           const activeEl = document.activeElement;
           const isTypingStaffDaybook = activeEl && activeEl.dataset && activeEl.dataset.dbkDenom === 'sdbk';
           if (document.getElementById('modal-backdrop')?.classList.contains('hidden') && !isTypingStaffDaybook) {
             if (currentUser?.role === 'staff') renderStaffDashboard();
             else if (currentUser) renderActiveTab();
           }
+          return true;
         }
-      } catch (_) {}
+        return false;
+      } catch (err) {
+        if (force) {
+          lastSyncError = err?.name === 'AbortError'
+            ? 'Pull timed out (slow connection).'
+            : (err?.message || 'Cloud pull failed.');
+          updateSyncDiagnosticsUI();
+        }
+        return false;
+      } finally {
+        isPullingNow = false;
+      }
+    }
+
+    async function syncTwoWayNow(showFeedback = true) {
+      const url = (db?.settings?.cloudSyncUrl || '').trim();
+      if (!url) {
+        if (showFeedback) showToast('Please save your Google Apps Script URL first.', 'error');
+        return false;
+      }
+      if (!navigator.onLine) {
+        updateSyncStatusUI('offline');
+        if (showFeedback) showToast('You are offline. Changes stay queued locally.', 'warning');
+        return false;
+      }
+      updateSyncStatusUI('syncing');
+      const hadDirty = pendingCloudDirty;
+      await backgroundPullCheck(true);
+      if (hadDirty || pendingCloudDirty) {
+        const pushed = await pushToCloudNow('two_way_sync');
+        if (showFeedback) {
+          showToast(pushed ? 'Two-way sync complete! All devices updated.' : 'Pulled latest data, but push failed. Will retry.', pushed ? 'success' : 'warning');
+        }
+        return pushed;
+      } else {
+        updateSyncStatusUI('synced');
+        if (showFeedback) showToast('Synced! You already have the latest cloud data.', 'success');
+        return true;
+      }
     }
 
     function startAutoSyncListeners() {
       window.addEventListener('online', () => {
-        showToast('Back online — syncing queued changes...', 'info');
-        if (pendingCloudDirty) pushToCloudNow('reconnect');
-        else backgroundPullCheck();
+        showToast('Back online — syncing with cloud...', 'info');
+        syncTwoWayNow(false);
+      });
+      window.addEventListener('offline', () => {
+        updateSyncStatusUI('offline');
+      });
+      window.addEventListener('focus', () => {
+        if (pendingCloudDirty) pushToCloudNow('focus');
+        else backgroundPullCheck(false);
+      });
+      window.addEventListener('pageshow', () => {
+        if (navigator.onLine) backgroundPullCheck(false);
       });
       document.addEventListener('visibilitychange', () => {
         if (document.hidden && pendingCloudDirty) pushToCloudNow('unload');
-        else if (!document.hidden) backgroundPullCheck();
+        else if (!document.hidden) backgroundPullCheck(false);
       });
       if (autoPullTimer) clearInterval(autoPullTimer);
-      autoPullTimer = setInterval(backgroundPullCheck, 15000);
+      autoPullTimer = setInterval(() => {
+        if (document.hidden || !navigator.onLine) return;
+        if (pendingCloudDirty && db?.settings?.autoSync !== false && !isSyncingNow) {
+          pushToCloudNow('interval_retry');
+        } else {
+          backgroundPullCheck(false);
+        }
+      }, 10000);
     }
 
     function addLog(module, action, details, immediateSync = false) {
@@ -2037,10 +2217,22 @@
         const found = (db.users || []).find(x => x.username.toLowerCase() === u && x.password === p);
         if (!found) return showToast('Invalid username or password.', 'error');
         currentUser = found;
-        addLog('Auth', 'LOGIN', `${found.name} logged in.`);
+        db.logs.unshift({
+          id: uid('LOG'),
+          timestamp: new Date().toISOString(),
+          user: `${found.name} (${found.role})`,
+          module: 'Auth',
+          action: 'LOGIN',
+          details: `${found.name} logged in.`
+        });
+        if (db.logs.length > 500) db.logs.pop();
+        saveDB(true);
         activeTab = 'dashboard';
         showToast(`Welcome, ${found.name}!`, 'success');
         renderApp();
+        if (db?.settings?.cloudSyncUrl && navigator.onLine) {
+          syncTwoWayNow(false);
+        }
       });
     }
 
@@ -6016,7 +6208,7 @@
               <button onclick="openChangeAdminPasswordModal()" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm">
                 <i data-lucide="key-round" class="w-4 h-4"></i> Change Admin Password
               </button>
-              <span class="cloud-sync-badge"></span>
+              <span class="cloud-sync-badge" onclick="syncTwoWayNow(true)"></span>
             </div>
           </div>
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -6038,6 +6230,21 @@
                   <button onclick="saveCloudUrl()" class="px-3 py-1.5 bg-slate-900 text-white rounded-lg text-xs font-bold">Save URL</button>
                 </div>
               </div>
+              <div class="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs space-y-1">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-slate-500 font-semibold">Sync Status:</span>
+                  <span id="cloud-queue-status" class="${pendingCloudDirty ? 'text-amber-700 font-bold' : 'text-emerald-700 font-bold'}">${pendingCloudDirty ? 'Unsent local changes queued' : 'All changes saved &amp; synced'}</span>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-slate-500 font-semibold">Auto-Poll:</span>
+                  <span class="text-slate-700 font-semibold">Every 10s + on Focus / Reconnect</span>
+                </div>
+                <div id="cloud-error-wrap" class="${lastSyncError ? '' : 'hidden'} pt-1 border-t border-slate-200 text-rose-600 font-semibold flex items-start gap-1.5">
+                  <span class="shrink-0">Last error:</span>
+                  <span id="cloud-error-text">${escapeHtml(lastSyncError)}</span>
+                </div>
+              </div>
+              <button onclick="syncTwoWayNow(true)" class="w-full py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2 shadow-sm"><i data-lucide="refresh-cw" class="w-4 h-4"></i> Sync Now (Two-Way)</button>
               <div class="flex flex-wrap gap-3">
                 <button onclick="cloudPush()" class="flex-1 py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2"><i data-lucide="cloud-upload" class="w-4 h-4"></i> Push Now</button>
                 <button onclick="cloudPull()" class="flex-1 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2"><i data-lucide="cloud-download" class="w-4 h-4"></i> Pull Now</button>
@@ -6116,27 +6323,39 @@
     async function cloudPull() {
       const url = (db.settings?.cloudSyncUrl || '').trim();
       if (!url) return showToast('Please save your Google Apps Script URL first.', 'error');
+      if (!navigator.onLine) {
+        updateSyncStatusUI('offline');
+        return showToast('Device is offline.', 'warning');
+      }
       updateSyncStatusUI('syncing');
       try {
-        const res = await fetch(`${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`, { cache: 'no-store' });
+        const res = await fetchWithTimeout(`${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`, { cache: 'no-store' }, 25000);
         const raw = await res.json();
-        const remote = raw?.data && Array.isArray(raw.data.staff) ? raw.data : raw;
-        if (!remote || !Array.isArray(remote.staff) || !Array.isArray(remote.users)) throw new Error('Invalid remote payload');
+        const remote = parseCloudResponseJson(raw);
+        if (!remote) throw new Error('Invalid remote payload');
         const syncIso = raw?.updatedAt || new Date().toISOString();
         db = mergeClientWithRemote(db, remote, db.settings.cloudSyncUrl, db.settings.autoSync, syncIso, raw?.deletedIds);
+        lastSyncError = '';
         saveDB(true);
         updateSyncStatusUI('synced');
         showToast('Merged latest data from cloud!', 'success');
         renderActiveTab();
       } catch (err) {
+        lastSyncError = err?.name === 'AbortError'
+          ? 'Pull timed out (slow connection).'
+          : (err?.message || 'Cloud pull failed. Check URL / CORS settings.');
         updateSyncStatusUI('offline');
-        showToast('Cloud pull failed. Check URL / CORS settings.', 'error');
+        showToast(lastSyncError, 'error');
       }
     }
 
     loadDB();
     startAutoSyncListeners();
     renderLogin();
+    if (db?.settings?.cloudSyncUrl && navigator.onLine) {
+      if (pendingCloudDirty) syncTwoWayNow(false);
+      else backgroundPullCheck(true);
+    }
   </script>
 </body>
 </html>
