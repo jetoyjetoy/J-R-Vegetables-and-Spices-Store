@@ -339,6 +339,19 @@
       return `${hr}:${min} ${period}`;
     }
 
+    function formatTimestamp12Hr(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+    }
+
+    function formatAnnouncementTime(ann) {
+      if (!ann) return '';
+      if (ann.time && typeof ann.time === 'string') return formatTime12Hr(ann.time);
+      return formatTimestamp12Hr(ann.timestamp || ann.updatedAt);
+    }
+
     function calcDistanceMeters(lat1, lon1, lat2, lon2) {
       const toRad = (deg) => deg * (Math.PI / 180);
       const R = 6371000;
@@ -2665,6 +2678,7 @@
         db.announcements.unshift({
           id: uid('ANN'),
           date: todayStr(),
+          time: currentTime24Str(),
           staffId,
           staffName: staffId === 'ALL' ? 'All Staff' : (stf?.name || 'Staff'),
           priority,
@@ -3647,6 +3661,7 @@
       const badgeCls = isUrgent ? 'bg-white/20 text-white' : 'bg-slate-950/15 text-slate-950';
       const btnCls = isUrgent ? 'bg-rose-700 hover:bg-rose-800 text-white' : 'bg-emerald-700 hover:bg-emerald-800 text-white';
       const waitSecs = isUrgent ? 5 : 4;
+      const annTime = formatAnnouncementTime(ann);
 
       openModal(`
         <div class="overflow-hidden rounded-2xl">
@@ -3664,7 +3679,7 @@
           </div>
           <div class="p-5 sm:p-6 space-y-4">
             <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              <span class="font-bold">${escapeHtml(ann.date || todayStr())}</span>
+              <span class="font-bold">${escapeHtml(ann.date || todayStr())}${annTime ? ' • ' + escapeHtml(annTime) : ''}</span>
               ${isUrgent ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-black text-[10px] uppercase">Required before Time-In / Daybook</span>` : ''}
             </div>
             <div class="p-4 rounded-2xl bg-slate-50 border ${isUrgent ? 'border-rose-200' : 'border-amber-200'} text-sm sm:text-base text-slate-800 whitespace-pre-line leading-relaxed font-medium">
@@ -3903,6 +3918,7 @@
                     const isAll = a.staffId === 'ALL';
                     const targetIds = isAll ? activeStaffIds : [a.staffId];
                     const seenCount = targetIds.filter(id => ackIds.includes(id)).length;
+                    const annTime = formatAnnouncementTime(a);
                     const pCls = a.priority === 'Urgent'
                       ? 'bg-rose-100 text-rose-800'
                       : a.priority === 'Important'
@@ -3914,7 +3930,7 @@
                           <div class="flex flex-wrap items-center gap-1.5">
                             <span class="px-1.5 py-0.5 rounded font-bold text-[10px] ${pCls}">${escapeHtml(a.priority || 'Normal')}</span>
                             <span class="font-extrabold text-slate-900">${escapeHtml(a.title)}</span>
-                            <span class="text-slate-400">• ${escapeHtml(a.staffName || 'All Staff')} (${escapeHtml(a.date)})</span>
+                            <span class="text-slate-400">• ${escapeHtml(a.staffName || 'All Staff')} (${escapeHtml(a.date)}${annTime ? ' • ' + escapeHtml(annTime) : ''})</span>
                           </div>
                           <p class="text-slate-600 whitespace-pre-line">${escapeHtml(a.message)}</p>
                         </div>
@@ -4630,6 +4646,7 @@
                             ${myAnnouncements.map(a => {
                               const ackList = Array.isArray(a.acknowledgedBy) ? a.acknowledgedBy : [];
                               const isAck = ackList.includes(staff.id);
+                              const annTime = formatAnnouncementTime(a);
                               const pCls = a.priority === 'Urgent'
                                 ? 'bg-rose-100 text-rose-800 border-rose-200'
                                 : a.priority === 'Important'
@@ -4642,7 +4659,7 @@
                                     <div class="flex flex-wrap items-center gap-2">
                                       <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${pCls}">${escapeHtml(a.priority || 'Normal')}</span>
                                       <span class="font-extrabold text-slate-900 text-sm">${escapeHtml(a.title)}</span>
-                                      <span class="text-[11px] text-slate-400">${escapeHtml(a.date)}</span>
+                                      <span class="text-[11px] text-slate-400">${escapeHtml(a.date)}${annTime ? ' • ' + escapeHtml(annTime) : ''}</span>
                                       ${!isAck ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black uppercase">NEW</span>` : ''}
                                     </div>
                                     <p class="text-sm text-slate-700 whitespace-pre-line leading-relaxed">${escapeHtml(a.message)}</p>
