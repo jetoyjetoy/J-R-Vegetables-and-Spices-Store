@@ -2472,7 +2472,7 @@
       const pendingAbsCount = (db.absentRequests || []).filter(r => r.status === 'Pending').length;
       const pendingStaffBadge = pendingWdCount + pendingAbsCount;
       const pendingDbkCount = (db.daybookEntries || []).filter(d => (d.status || 'Approved') === 'Pending').length;
-      const activeOrdersCount = (db.orders || []).filter(o => o.status !== 'Completed' && o.status !== 'Cancelled').length;
+      const activeOrdersCount = (db.orders || []).filter(o => o.status !== 'Draft' && o.status !== 'Completed' && o.status !== 'Cancelled').length;
 
       const navItems = [
         { id: 'dashboard', label: 'Dashboard', shortLabel: 'Home', icon: 'layout-dashboard', badge: pendingStaffBadge + pendingDbkCount },
@@ -2664,7 +2664,7 @@
       const staffObj = (db.staff || []).find(s => String(s.id) === String(staffId));
       const staffName = String(staffObj?.name || '').toLowerCase();
       return (db.orders || [])
-        .filter(o => o.status !== 'Completed' && o.status !== 'Cancelled')
+        .filter(o => o.status !== 'Draft' && o.status !== 'Completed' && o.status !== 'Cancelled')
         .filter(o => {
           const assigned = String(o.assignedStaff || '').trim().toLowerCase();
           return !assigned || assigned === staffName;
@@ -3253,7 +3253,7 @@
 
           ${(() => {
             const dashOrders = (db.orders || [])
-              .filter(o => o.status !== 'Completed' && o.status !== 'Cancelled')
+              .filter(o => o.status !== 'Draft' && o.status !== 'Completed' && o.status !== 'Cancelled')
               .slice()
               .sort((a, b) => String(a.scheduleDate || '').localeCompare(String(b.scheduleDate || '')) || String(a.scheduleTime || '').localeCompare(String(b.scheduleTime || '')));
             if (dashOrders.length === 0) return '';
@@ -3547,7 +3547,7 @@
             </div>
           </header>
           ${(() => {
-            const staffOrdersBadge = (db.orders || []).filter(o => o.status !== 'Completed' && o.status !== 'Cancelled').length;
+            const staffOrdersBadge = (db.orders || []).filter(o => o.status !== 'Draft' && o.status !== 'Completed' && o.status !== 'Cancelled').length;
             const staffUnreadAnns = myAnnouncements.filter(a => !(Array.isArray(a.acknowledgedBy) && a.acknowledgedBy.includes(staff.id))).length;
             const staffUnreadOffs = upcomingOffDuty.filter(n => !(Array.isArray(n.acknowledgedBy) && n.acknowledgedBy.includes(staff.id))).length;
             const staffNoticesBadge = staffUnreadAnns + staffUnreadOffs;
@@ -3761,7 +3761,7 @@
                   ` : `
                                 ${(() => {
               const activeStaffOrders = (db.orders || [])
-                .filter(o => o.status !== 'Completed' && o.status !== 'Cancelled')
+                .filter(o => o.status !== 'Draft' && o.status !== 'Completed' && o.status !== 'Cancelled')
                 .sort((a, b) => String(a.scheduleDate || '').localeCompare(String(b.scheduleDate || '')) || String(a.scheduleTime || '').localeCompare(String(b.scheduleTime || '')));
               if (activeStaffOrders.length === 0) return '';
               return `
@@ -5785,6 +5785,9 @@
     }
 
     function orderStatusBadgeHtml(status, type) {
+      if (status === 'Draft') {
+        return `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black bg-slate-200 text-slate-700 border border-dashed border-slate-400"><i data-lucide="file-edit" class="w-3 h-3"></i> Draft</span>`;
+      }
       if (status === 'Prepare for Delivery') {
         return `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black bg-violet-100 text-violet-900 border border-violet-300"><span class="w-1.5 h-1.5 rounded-full bg-violet-600 animate-ping"></span> Prepare for Delivery</span>`;
       }
@@ -5914,8 +5917,8 @@
       const defaultDate = existing?.scheduleDate || todayStr();
       const defaultTime = existing?.scheduleTime || '14:00';
       const statusOptions = type === 'Delivery'
-        ? ['Scheduled', 'Prepare for Delivery', 'On Delivery', 'Completed', 'Cancelled']
-        : ['Scheduled', 'Pick-up is Coming', 'Completed', 'Cancelled'];
+        ? ['Draft', 'Scheduled', 'Prepare for Delivery', 'On Delivery', 'Completed', 'Cancelled']
+        : ['Draft', 'Scheduled', 'Pick-up is Coming', 'Completed', 'Cancelled'];
       const curStatus = existing?.status || 'Scheduled';
       const existingFee = Number(existing?.deliveryFee || 0);
 
@@ -6023,9 +6026,20 @@
             </div>
           </div>
 
-          <div class="flex justify-end gap-2 pt-2">
+          <div class="flex flex-wrap justify-end gap-2 pt-2">
             <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold hover:bg-slate-50">Cancel</button>
-            <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold">${existing ? 'Save Changes' : 'Create Order'}</button>
+            ${(!existing || existing.status === 'Draft') ? `
+              <button type="button" onclick="saveOrder(null, ${existing ? `'${escapeHtml(existing.id)}'` : 'null'}, 'Draft')" class="px-4 py-2 rounded-xl border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-bold inline-flex items-center gap-1.5">
+                <i data-lucide="file-edit" class="w-4 h-4"></i> Save as Draft
+              </button>
+            ` : ''}
+            ${existing && existing.status === 'Draft' ? `
+              <button type="button" onclick="saveOrder(null, '${escapeHtml(existing.id)}', 'Scheduled')" class="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold inline-flex items-center gap-1.5">
+                <i data-lucide="send" class="w-4 h-4"></i> Post to Active
+              </button>
+            ` : `
+              <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold">${existing ? 'Save Changes' : 'Create Order'}</button>
+            `}
           </div>
         </form>
       `, 'max-w-2xl');
@@ -6037,18 +6051,21 @@
       const sel = document.getElementById('ord-status');
       if (!sel) return;
       const opts = type === 'Delivery'
-        ? ['Scheduled', 'Prepare for Delivery', 'On Delivery', 'Completed', 'Cancelled']
-        : ['Scheduled', 'Pick-up is Coming', 'Completed', 'Cancelled'];
+        ? ['Draft', 'Scheduled', 'Prepare for Delivery', 'On Delivery', 'Completed', 'Cancelled']
+        : ['Draft', 'Scheduled', 'Pick-up is Coming', 'Completed', 'Cancelled'];
       const cur = sel.value;
       sel.innerHTML = opts.map(st => `<option value="${st}" ${st === cur ? 'selected' : ''}>${st}</option>`).join('');
     }
 
-    function saveOrder(e, orderId) {
-      e.preventDefault();
+    function saveOrder(e, orderId, forcedStatus = null) {
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
       if (!Array.isArray(db.orders)) db.orders = [];
       const type = document.getElementById('ord-type').value;
-      const status = document.getElementById('ord-status').value;
+      const status = forcedStatus || document.getElementById('ord-status').value;
       const customerName = (document.getElementById('ord-customer').value || '').trim();
+      if (!customerName) {
+        return showToast('Please enter a customer name.', 'error');
+      }
       const contact = (document.getElementById('ord-contact').value || '').trim();
       const scheduleDate = document.getElementById('ord-date').value || todayStr();
       const scheduleTime = document.getElementById('ord-time').value || '';
@@ -6090,9 +6107,21 @@
       if (orderId) {
         const ord = db.orders.find(o => String(o.id) === String(orderId));
         if (!ord) return;
-        Object.assign(ord, { type, status, customerName, contact, items, itemsSummary, itemsSubtotal, deliveryFee, scheduleDate, scheduleTime, amount, assignedStaff, notes, updatedAt: nowIso });
-        addLog('Orders', 'UPDATE', `Updated ${type} order for ${customerName} (${formatPHP(amount)} • ${status})`, true);
-        showToast('Order updated!', 'success');
+        const postedFromDraft = ord.status === 'Draft' && status !== 'Draft';
+        Object.assign(ord, {
+          type, status, customerName, contact, items, itemsSummary, itemsSubtotal, deliveryFee,
+          scheduleDate, scheduleTime, amount, assignedStaff, notes, updatedAt: nowIso,
+          ...(postedFromDraft ? { acknowledgedBy: [], ackDetails: [], statusUpdatedAt: nowIso } : {})
+        });
+        if (postedFromDraft) {
+          addLog('Orders', 'POST_DRAFT', `Posted draft ${type} order for "${customerName}" to Active (${formatPHP(amount)} • ${status})`, true);
+          showToast('Draft posted to Active Orders — Staff notified!', 'success');
+          if (currentUser?.role !== 'staff') ordersSubTab = 'active';
+        } else {
+          addLog('Orders', 'UPDATE', `Updated ${type} order for ${customerName} (${formatPHP(amount)} • ${status})`, true);
+          showToast(status === 'Draft' ? 'Draft updated!' : 'Order updated!', 'success');
+          if (currentUser?.role !== 'staff' && status === 'Draft') ordersSubTab = 'drafts';
+        }
       } else {
         db.orders.unshift({
           id: uid('ORD'),
@@ -6101,8 +6130,10 @@
           acknowledgedBy: [],
           timestamp: nowIso, updatedAt: nowIso
         });
-        addLog('Orders', 'CREATE', `Added ${type} order for ${customerName} (${formatPHP(amount)} • ${scheduleDate}${scheduleTime ? ' ' + formatTime12Hr(scheduleTime) : ''})`, true);
-        showToast(`Order saved! Total: ${formatPHP(amount)}`, 'success');
+        addLog('Orders', status === 'Draft' ? 'DRAFT_CREATE' : 'CREATE', `${status === 'Draft' ? 'Saved draft' : 'Added'} ${type} order for ${customerName} (${formatPHP(amount)} • ${scheduleDate}${scheduleTime ? ' ' + formatTime12Hr(scheduleTime) : ''})`, true);
+        showToast(status === 'Draft' ? `Saved as Draft! Total: ${formatPHP(amount)}` : `Order saved! Total: ${formatPHP(amount)}`, 'success');
+        if (currentUser?.role !== 'staff' && status === 'Draft') ordersSubTab = 'drafts';
+        else if (currentUser?.role !== 'staff' && status !== 'Completed' && status !== 'Cancelled') ordersSubTab = 'active';
       }
       closeModal();
       if (currentUser?.role === 'staff') renderStaffDashboard();
@@ -6143,6 +6174,24 @@
       ord.updatedAt = nowIso;
       addLog('Orders', 'STATUS', `Admin updated ${ord.type} order for "${ord.customerName}" to "${newStatus}"${notifiesStaff ? ' (staff notified)' : ''}`, true);
       showToast(notifiesStaff ? `Status set to "${newStatus}" — Staff will be notified!` : `Order marked as "${newStatus}"`, 'success');
+      renderActiveTab();
+    }
+
+    function postDraftOrder(orderId) {
+      if (currentUser?.role !== 'admin') {
+        return showToast('Only Admin can post draft orders.', 'warning');
+      }
+      const ord = (db.orders || []).find(o => String(o.id) === String(orderId));
+      if (!ord || ord.status !== 'Draft') return;
+      const nowIso = new Date().toISOString();
+      ord.status = 'Scheduled';
+      ord.statusUpdatedAt = nowIso;
+      ord.updatedAt = nowIso;
+      ord.acknowledgedBy = [];
+      ord.ackDetails = [];
+      addLog('Orders', 'POST_DRAFT', `Posted draft ${ord.type} order for "${ord.customerName}" to Active Orders (staff notified)`, true);
+      showToast(`"${ord.customerName}" posted to Active Orders!`, 'success');
+      ordersSubTab = 'active';
       renderActiveTab();
     }
 
@@ -6262,11 +6311,15 @@
     function renderOrdersTab(container) {
       const allOrders = Array.isArray(db.orders) ? db.orders : [];
       const isHistView = ordersSubTab === 'history';
-      const activeTotalCount = allOrders.filter(o => o.status !== 'Completed' && o.status !== 'Cancelled').length;
+      const isDraftView = ordersSubTab === 'drafts';
+      const activeTotalCount = allOrders.filter(o => o.status !== 'Draft' && o.status !== 'Completed' && o.status !== 'Cancelled').length;
+      const draftTotalCount = allOrders.filter(o => o.status === 'Draft').length;
       const historyTotalCount = allOrders.filter(o => o.status === 'Completed' || o.status === 'Cancelled').length;
-      const basePool = allOrders.filter(o => isHistView
-        ? (o.status === 'Completed' || o.status === 'Cancelled')
-        : (o.status !== 'Completed' && o.status !== 'Cancelled')
+      const basePool = allOrders.filter(o => isDraftView
+        ? (o.status === 'Draft')
+        : isHistView
+          ? (o.status === 'Completed' || o.status === 'Cancelled')
+          : (o.status !== 'Draft' && o.status !== 'Completed' && o.status !== 'Cancelled')
       );
       const filtered = basePool
         .filter(o => {
@@ -6305,10 +6358,14 @@
           </div>
 
           <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="inline-flex p-1 rounded-2xl bg-slate-200/70 gap-1">
-              <button type="button" onclick="ordersSubTab='active'; orderStatusFilter='ALL'; orderDateFilter=''; renderActiveTab();" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-black inline-flex items-center gap-2 transition ${!isHistView ? 'bg-white text-emerald-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">
+            <div class="inline-flex flex-wrap p-1 rounded-2xl bg-slate-200/70 gap-1">
+              <button type="button" onclick="ordersSubTab='active'; orderStatusFilter='ALL'; orderDateFilter=''; renderActiveTab();" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-black inline-flex items-center gap-2 transition ${(!isHistView && !isDraftView) ? 'bg-white text-emerald-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">
                 <i data-lucide="truck" class="w-4 h-4"></i> Active Orders
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-black ${!isHistView ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-300 text-slate-700'}">${activeTotalCount}</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-black ${(!isHistView && !isDraftView) ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-300 text-slate-700'}">${activeTotalCount}</span>
+              </button>
+              <button type="button" onclick="ordersSubTab='drafts'; orderStatusFilter='ALL'; orderDateFilter=''; renderActiveTab();" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-black inline-flex items-center gap-2 transition ${isDraftView ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">
+                <i data-lucide="file-edit" class="w-4 h-4"></i> Drafts
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-black ${isDraftView ? 'bg-slate-800 text-white' : 'bg-slate-300 text-slate-700'}">${draftTotalCount}</span>
               </button>
               <button type="button" onclick="ordersSubTab='history'; orderStatusFilter='ALL'; orderDateFilter=''; renderActiveTab();" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-black inline-flex items-center gap-2 transition ${isHistView ? 'bg-white text-emerald-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">
                 <i data-lucide="history" class="w-4 h-4"></i> Order History
@@ -6337,6 +6394,7 @@
             <select onchange="orderStatusFilter=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
               <option value="ALL" ${orderStatusFilter === 'ALL' ? 'selected' : ''}>All Statuses</option>
               <option value="ACTIVE" ${orderStatusFilter === 'ACTIVE' ? 'selected' : ''}>Active Only</option>
+              <option value="Draft" ${orderStatusFilter === 'Draft' ? 'selected' : ''}>Draft</option>
               <option value="Scheduled" ${orderStatusFilter === 'Scheduled' ? 'selected' : ''}>Scheduled</option>
               <option value="Prepare for Delivery" ${orderStatusFilter === 'Prepare for Delivery' ? 'selected' : ''}>Prepare for Delivery</option>
               <option value="On Delivery" ${orderStatusFilter === 'On Delivery' ? 'selected' : ''}>On Delivery</option>
@@ -6353,9 +6411,12 @@
               </div>
             ` : filtered.map(o => {
               const isDel = o.type === 'Delivery';
+              const isDraft = o.status === 'Draft';
               const isDone = o.status === 'Completed' || o.status === 'Cancelled';
-              const isOverdue = !isDone && Boolean(o.scheduleDate && o.scheduleDate < todayStr());
-              const cardBorder = o.status === 'Prepare for Delivery'
+              const isOverdue = !isDraft && !isDone && Boolean(o.scheduleDate && o.scheduleDate < todayStr());
+              const cardBorder = isDraft
+                ? 'border-dashed border-slate-400 bg-slate-50/70'
+                : o.status === 'Prepare for Delivery'
                 ? 'border-violet-300 bg-violet-50/30'
                 : o.status === 'On Delivery'
                   ? 'border-amber-300 bg-amber-50/30'
@@ -6381,7 +6442,12 @@
                     ${renderOrderAckStatusHtml(o)}
                   </div>
                   <div class="flex flex-wrap items-center gap-2 shrink-0">
-                    ${!isDone ? `
+                    ${isDraft ? `
+                      <button onclick="postDraftOrder('${escapeHtml(o.id)}')" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black shadow-sm inline-flex items-center gap-1.5">
+                        <i data-lucide="send" class="w-3.5 h-3.5"></i> Post to Active
+                      </button>
+                    ` : ''}
+                    ${!isDraft && !isDone ? `
                       <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 text-[11px] font-bold text-indigo-900">
                         <i data-lucide="user-check" class="w-3.5 h-3.5 text-indigo-600 shrink-0"></i>
                         <select onchange="assignOrderStaff('${escapeHtml(o.id)}', this.value)" class="bg-transparent text-xs font-extrabold text-indigo-950 outline-none cursor-pointer">
@@ -6405,7 +6471,7 @@
                         Pick-up is Coming
                       </button>
                     ` : ''}
-                    ${!isDone ? `
+                    ${!isDraft && !isDone ? `
                       <button onclick="updateOrderStatus('${escapeHtml(o.id)}', 'Completed')" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black shadow-sm">
                         Mark Completed
                       </button>
