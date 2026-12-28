@@ -341,7 +341,7 @@
 
     function calcDistanceMeters(lat1, lon1, lat2, lon2) {
       const toRad = (deg) => deg * (Math.PI / 180);
-      const R = 6371000; // Earth radius in meters
+      const R = 6371000;
       const dLat = toRad(lat2 - lat1);
       const dLon = toRad(lon2 - lon1);
       const a =
@@ -469,6 +469,7 @@
         absentRequests: [],
         offDutyNotices: [],
         announcements: [],
+        priceAlerts: [],
         orders: [],
         logs: []
       };
@@ -653,6 +654,7 @@
         absentRequests: [],
         offDutyNotices: [],
         announcements: [],
+        priceAlerts: [],
         orders: [],
         vyaparDaybookByDate: {},
         logs,
@@ -695,9 +697,12 @@
     let orderDateFilter = '';
     let orderTypeFilter = 'ALL';
     let orderStatusFilter = 'ALL';
+    let priceAlertSearch = '';
+    let priceAlertFilter = 'ALL';
+    let staffPriceSearch = '';
     let staffActiveTab = 'home';
-    let ordersSubTab = 'active'; // 'active' | 'history'
-    let staffOrdersSubTab = 'active'; // 'active' | 'history'
+    let ordersSubTab = 'active';
+    let staffOrdersSubTab = 'active';
 
     function switchStaffTab(tab) {
       staffActiveTab = tab;
@@ -746,6 +751,28 @@
       };
     }
 
+    function normalizePriceAlert(p) {
+      const rec = p && typeof p === 'object' ? p : {};
+      const ts = rec.timestamp || rec.updatedAt || new Date().toISOString();
+      return {
+        ...rec,
+        item: String(rec.item || 'Unnamed Item').trim(),
+        unit: rec.unit || 'bag',
+        wholesalePrice: Number(rec.wholesalePrice || 0),
+        retailPrice: Number(rec.retailPrice || 0),
+        prevWholesalePrice: (rec.prevWholesalePrice !== undefined && rec.prevWholesalePrice !== null && rec.prevWholesalePrice !== '') ? Number(rec.prevWholesalePrice) : null,
+        prevRetailPrice: (rec.prevRetailPrice !== undefined && rec.prevRetailPrice !== null && rec.prevRetailPrice !== '') ? Number(rec.prevRetailPrice) : null,
+        note: rec.note || '',
+        effectiveDate: rec.effectiveDate || todayStr(),
+        notifyPopup: Boolean(rec.notifyPopup),
+        acknowledgedBy: Array.isArray(rec.acknowledgedBy) ? rec.acknowledgedBy : [],
+        updatedBy: rec.updatedBy || 'Admin',
+        priceChangedAt: rec.priceChangedAt || rec.updatedAt || ts,
+        timestamp: ts,
+        updatedAt: rec.updatedAt || ts
+      };
+    }
+
     function normalizeSchema(data) {
       const base = getInitialData();
       const safeData = data && typeof data === 'object' ? data : {};
@@ -765,6 +792,7 @@
         absentRequests: Array.isArray(safeData.absentRequests) ? safeData.absentRequests : [],
         offDutyNotices: Array.isArray(safeData.offDutyNotices) ? safeData.offDutyNotices : [],
         announcements: Array.isArray(safeData.announcements) ? safeData.announcements : [],
+        priceAlerts: Array.isArray(safeData.priceAlerts) ? safeData.priceAlerts.map(normalizePriceAlert) : [],
         orders: Array.isArray(safeData.orders) ? safeData.orders : [],
         vyaparDaybookByDate: (safeData.vyaparDaybookByDate && typeof safeData.vyaparDaybookByDate === 'object') ? safeData.vyaparDaybookByDate : {},
         logs: Array.isArray(safeData.logs) ? safeData.logs : [],
@@ -780,6 +808,7 @@
           absentRequests: normalizeTombstoneList(del.absentRequests),
           offDutyNotices: normalizeTombstoneList(del.offDutyNotices),
           announcements: normalizeTombstoneList(del.announcements),
+          priceAlerts: normalizeTombstoneList(del.priceAlerts),
           orders: normalizeTombstoneList(del.orders),
           logs: normalizeTombstoneList(del.logs)
         },
@@ -871,6 +900,44 @@
       });
     }
 
+    function mergePriceAlerts(localArr, remoteArr, deletedSet) {
+      const map = new Map();
+      const getChangedTs = (x) => {
+        if (!x || typeof x !== 'object') return 0;
+        const t = Date.parse(x.priceChangedAt || x.updatedAt || x.timestamp || '');
+        return Number.isNaN(t) ? 0 : t;
+      };
+      const upsert = (raw) => {
+        if (!raw || !raw.id) return;
+        const x = normalizePriceAlert(raw);
+        const key = String(x.id);
+        const prev = map.get(key);
+        if (!prev) {
+          map.set(key, x);
+          return;
+        }
+        const prevTs = getChangedTs(prev);
+        const nextTs = getChangedTs(x);
+        if (Math.abs(nextTs - prevTs) <= 500) {
+          // Same price version: merge acknowledgedBy receipts from both devices
+          const ackSet = new Set([
+            ...(Array.isArray(prev.acknowledgedBy) ? prev.acknowledgedBy : []),
+            ...(Array.isArray(x.acknowledgedBy) ? x.acknowledgedBy : [])
+          ]);
+          const newer = Date.parse(x.updatedAt || '') >= Date.parse(prev.updatedAt || '') ? x : prev;
+          map.set(key, { ...newer, acknowledgedBy: Array.from(ackSet) });
+        } else if (nextTs > prevTs) {
+          map.set(key, x);
+        } else {
+          map.set(key, prev);
+        }
+      };
+      (Array.isArray(remoteArr) ? remoteArr : []).forEach(upsert);
+      (Array.isArray(localArr) ? localArr : []).forEach(upsert);
+      (deletedSet || new Set()).forEach(id => map.delete(String(id)));
+      return Array.from(map.values());
+    }
+
     function mergeClientWithRemote(localData, remoteData, preserveUrl, preserveAutoSync, lastSyncIso, remoteDeletedOverride) {
       const loc = normalizeSchema(localData);
       const rem = normalizeSchema(remoteData);
@@ -898,6 +965,7 @@
         absentRequests: mergeArrayByIdSmart(loc.absentRequests, rem.absentRequests, delSets.absentRequests),
         offDutyNotices: mergeOffDutyNotices(loc.offDutyNotices, rem.offDutyNotices, delSets.offDutyNotices),
         announcements: mergeOffDutyNotices(loc.announcements, rem.announcements, delSets.announcements),
+        priceAlerts: mergePriceAlerts(loc.priceAlerts, rem.priceAlerts, delSets.priceAlerts),
         orders: mergeArrayByIdSmart(loc.orders, rem.orders, delSets.orders),
         vyaparDaybookByDate: { ...(rem.vyaparDaybookByDate || {}), ...(loc.vyaparDaybookByDate || {}) },
         logs: mergeArrayById(loc.logs, rem.logs, delSets.logs).slice(0, 500),
@@ -1207,6 +1275,7 @@
           const prevDbkCount = (db.daybookEntries || []).length;
           const prevStkCount = (db.stockMovements || []).length;
           const prevOrdCount = (db.orders || []).length;
+          const prevPrcCount = (db.priceAlerts || []).length;
 
           db = mergeClientWithRemote(db, remote, prevUrl, prevAuto, syncIso, raw?.deletedIds);
           try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); } catch (_) {}
@@ -1216,13 +1285,15 @@
           const newDbkCount = (db.daybookEntries || []).length;
           const newStkCount = (db.stockMovements || []).length;
           const newOrdCount = (db.orders || []).length;
-          if (!force && (newDbkCount !== prevDbkCount || newStkCount !== prevStkCount || newOrdCount !== prevOrdCount || remoteTopLog !== localTopLog)) {
-            showCloudConflictBanner(`Synced at ${new Date(syncIso).toLocaleTimeString()} (Daybook: ${prevDbkCount}→${newDbkCount}, Stock: ${prevStkCount}→${newStkCount}, Orders: ${prevOrdCount}→${newOrdCount}).`);
+          const newPrcCount = (db.priceAlerts || []).length;
+          if (!force && (newDbkCount !== prevDbkCount || newStkCount !== prevStkCount || newOrdCount !== prevOrdCount || newPrcCount !== prevPrcCount || remoteTopLog !== localTopLog)) {
+            showCloudConflictBanner(`Synced at ${new Date(syncIso).toLocaleTimeString()} (Daybook: ${prevDbkCount}→${newDbkCount}, Stock: ${prevStkCount}→${newStkCount}, Orders: ${prevOrdCount}→${newOrdCount}, Prices: ${prevPrcCount}→${newPrcCount}).`);
           }
 
           const activeEl = document.activeElement;
           const isTypingStaffDaybook = activeEl && activeEl.dataset && activeEl.dataset.dbkDenom === 'sdbk';
-          if (document.getElementById('modal-backdrop')?.classList.contains('hidden') && !isTypingStaffDaybook) {
+          const isTypingSearch = activeEl && (activeEl.id === 'pa-search-input' || activeEl.id === 'staff-pa-search-input');
+          if (document.getElementById('modal-backdrop')?.classList.contains('hidden') && !isTypingStaffDaybook && !isTypingSearch) {
             if (currentUser?.role === 'staff') renderStaffDashboard();
             else if (currentUser) renderActiveTab();
           }
@@ -1438,6 +1509,9 @@
         (Array.isArray(sh?.items) ? sh.items : []).forEach(it => {
           if (it && it.item) set.add(String(it.item).trim());
         });
+      });
+      (db?.priceAlerts || []).forEach(p => {
+        if (p && p.item) set.add(String(p.item).trim());
       });
       return Array.from(set).filter(Boolean).sort((a, b) => a.localeCompare(b));
     }
@@ -2452,6 +2526,7 @@
         case 'dashboard': renderDashboardTab(main); break;
         case 'shipments': renderShipmentsTab(main); break;
         case 'orders': renderOrdersTab(main); break;
+        case 'prices': renderPriceAlertsTab(main); break;
         case 'stock': renderStockTab(main); break;
         case 'cash': renderCashTab(main); break;
         case 'daybook': renderDaybookTab(main); break;
@@ -2478,6 +2553,7 @@
         { id: 'dashboard', label: 'Dashboard', shortLabel: 'Home', icon: 'layout-dashboard', badge: pendingStaffBadge + pendingDbkCount },
         { id: 'shipments', label: 'Shipments', shortLabel: 'Ships', icon: 'ship' },
         { id: 'orders', label: 'Orders', shortLabel: 'Orders', icon: 'truck', badge: activeOrdersCount },
+        { id: 'prices', label: 'Price Alerts', shortLabel: 'Prices', icon: 'tags' },
         { id: 'stock', label: 'Stock Movements', shortLabel: 'Stock', icon: 'boxes' },
         { id: 'cash', label: 'Cash Audits', shortLabel: 'Cash', icon: 'banknote' },
         { id: 'daybook', label: 'Daybook', shortLabel: 'Book', icon: 'book-open-check', badge: pendingDbkCount },
@@ -2562,11 +2638,11 @@
             </div>
             <div>
               <label class="text-xs font-bold text-slate-600">Title</label>
-              <input id="ann-title" type="text" required placeholder="e.g. Meeting buwas 7:00 AM / Bag-o nga schedule" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-bold" />
+              <input id="ann-title" type="text" required placeholder="e.g. Meeting tomorrow 7:00 AM / New schedule" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-bold" />
             </div>
             <div>
               <label class="text-xs font-bold text-slate-600">Message</label>
-              <textarea id="ann-message" rows="4" required placeholder="Isulat diri ang gusto mo i-announce..." class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm"></textarea>
+              <textarea id="ann-message" rows="4" required placeholder="Write your announcement message here..." class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm"></textarea>
             </div>
             <div class="flex justify-end gap-2">
               <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button>
@@ -2659,8 +2735,14 @@
         .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
     }
 
+    function getUnreadPriceAlertsForStaff(staffId) {
+      return (db.priceAlerts || [])
+        .map(normalizePriceAlert)
+        .filter(p => !(Array.isArray(p.acknowledgedBy) && p.acknowledgedBy.includes(staffId)))
+        .sort((a, b) => Date.parse(b.priceChangedAt || b.updatedAt || 0) - Date.parse(a.priceChangedAt || a.updatedAt || 0));
+    }
+
     function getUnreadOrdersForStaff(staffId) {
-      const today = todayStr();
       const staffObj = (db.staff || []).find(s => String(s.id) === String(staffId));
       const staffName = String(staffObj?.name || '').toLowerCase();
       return (db.orders || [])
@@ -2681,7 +2763,10 @@
         item: o,
         rank: (o.status === 'Prepare for Delivery' || o.status === 'On Delivery' || o.status === 'Pick-up is Coming') ? 0 : 1
       }));
-      return [...anns, ...offs, ...ords].sort((a, b) => a.rank - b.rank);
+      const prcs = getUnreadPriceAlertsForStaff(staffId)
+        .filter(p => p.notifyPopup)
+        .map(p => ({ kind: 'price', item: p, rank: 1 }));
+      return [...anns, ...offs, ...ords, ...prcs].sort((a, b) => a.rank - b.rank);
     }
 
     function maybeShowForcedAnnouncementModal(staffId) {
@@ -2690,7 +2775,7 @@
       if (queue.length === 0) return;
 
       const next = queue[0];
-      const nextKey = `${next.kind}:${next.item.id}:${next.item.status || ''}`;
+      const nextKey = `${next.kind}:${next.item.id}:${next.item.status || next.item.priceChangedAt || ''}`;
       const backdrop = document.getElementById('modal-backdrop');
       const isOpen = backdrop && !backdrop.classList.contains('hidden');
       if (isOpen && String(activeForcedAnnId) === String(nextKey)) return;
@@ -2700,9 +2785,528 @@
         openForcedOrderModal(next.item, staffId, queue.length);
       } else if (next.kind === 'offduty') {
         openForcedOffDutyModal(next.item, staffId, queue.length);
+      } else if (next.kind === 'price') {
+        openForcedPriceAlertModal(next.item, staffId, queue.length);
       } else {
         openForcedAnnouncementModal(next.item, staffId, queue.length);
       }
+    }
+
+    function renderPriceDeltaHtml(current, previous) {
+      if (previous === null || previous === undefined || Number.isNaN(Number(previous))) return '';
+      const cur = Number(current || 0);
+      const prev = Number(previous);
+      const diff = cur - prev;
+      if (Math.abs(diff) < 0.005) return '';
+      const isUp = diff > 0;
+      return `
+        <div class="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] font-bold">
+          <span class="line-through text-slate-400">${formatPHP(prev)}</span>
+          <span class="px-1.5 py-0.5 rounded-full ${isUp ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-800'}">
+            ${isUp ? '▲' : '▼'} ${isUp ? '+' : ''}${formatPHP(diff)}
+          </span>
+        </div>
+      `;
+    }
+
+    function openForcedPriceAlertModal(priceItem, staffId, totalUnread) {
+      if (forcedAnnTimer) { clearInterval(forcedAnnTimer); forcedAnnTimer = null; }
+      activeForcedAnnId = `price:${priceItem.id}:${priceItem.priceChangedAt || ''}`;
+      modalBackdropLocked = true;
+      const waitSecs = 3;
+
+      openModal(`
+        <div class="overflow-hidden rounded-2xl">
+          <div class="px-5 py-4 bg-gradient-to-r from-emerald-800 to-teal-700 text-white flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-amber-400 text-amber-950 flex items-center justify-center shrink-0 animate-pulse">
+                <i data-lucide="tags" class="w-5 h-5"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[10px] font-black uppercase tracking-wider text-amber-300">PRICE ALERT UPDATE</p>
+                <h3 class="text-base sm:text-lg font-black leading-tight truncate">${escapeHtml(priceItem.item)}</h3>
+              </div>
+            </div>
+            <span class="px-2.5 py-1 rounded-full bg-white/20 text-[10px] font-black shrink-0">${totalUnread} unread</span>
+          </div>
+          <div class="p-5 sm:p-6 space-y-4">
+            <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span class="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 font-black uppercase">Per ${escapeHtml(priceItem.unit || 'bag')}</span>
+              <span class="font-bold">Effective: ${escapeHtml(priceItem.effectiveDate || todayStr())}</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="rounded-2xl bg-emerald-50 border-2 border-emerald-300 p-4">
+                <p class="text-[10px] font-black uppercase tracking-wider text-emerald-700">Wholesale Price</p>
+                <p class="text-2xl font-black text-emerald-950 mt-1">${formatPHP(priceItem.wholesalePrice)}</p>
+                ${renderPriceDeltaHtml(priceItem.wholesalePrice, priceItem.prevWholesalePrice)}
+              </div>
+              <div class="rounded-2xl bg-sky-50 border-2 border-sky-300 p-4">
+                <p class="text-[10px] font-black uppercase tracking-wider text-sky-700">Retail Price</p>
+                <p class="text-2xl font-black text-sky-950 mt-1">${formatPHP(priceItem.retailPrice)}</p>
+                ${renderPriceDeltaHtml(priceItem.retailPrice, priceItem.prevRetailPrice)}
+              </div>
+            </div>
+            ${priceItem.note ? `
+              <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-950 font-semibold">
+                <strong>Note:</strong> ${escapeHtml(priceItem.note)}
+              </div>
+            ` : ''}
+            <button id="forced-prc-ack-btn" type="button" disabled
+              onclick="acknowledgePriceAlert('${escapeHtml(priceItem.id)}', '${escapeHtml(staffId)}', true)"
+              class="w-full py-3.5 rounded-xl font-black text-sm shadow-md transition-all opacity-60 cursor-not-allowed bg-slate-300 text-slate-700 flex items-center justify-center gap-2">
+              <i data-lucide="clock" class="w-4 h-4"></i>
+              <span>Please read (${waitSecs}s)...</span>
+            </button>
+          </div>
+        </div>
+      `, 'max-w-lg');
+
+      playAnnouncementChime();
+
+      let remain = waitSecs;
+      forcedAnnTimer = setInterval(() => {
+        remain -= 1;
+        const btn = document.getElementById('forced-prc-ack-btn');
+        if (!btn) {
+          clearInterval(forcedAnnTimer);
+          forcedAnnTimer = null;
+          return;
+        }
+        if (remain <= 0) {
+          clearInterval(forcedAnnTimer);
+          forcedAnnTimer = null;
+          btn.disabled = false;
+          btn.className = 'w-full py-3.5 rounded-xl font-black text-sm shadow-md transition-all bg-emerald-700 hover:bg-emerald-800 text-white flex items-center justify-center gap-2';
+          btn.innerHTML = '<i data-lucide="check-circle-2" class="w-4 h-4"></i><span>Noted / Mark as Seen</span>';
+          if (window.lucide) lucide.createIcons();
+        } else {
+          btn.innerHTML = `<i data-lucide="clock" class="w-4 h-4"></i><span>Please read (${remain}s)...</span>`;
+          if (window.lucide) lucide.createIcons();
+        }
+      }, 1000);
+    }
+
+    function acknowledgePriceAlert(priceId, staffId, fromForcedModal = false) {
+      const idx = (db.priceAlerts || []).findIndex(p => String(p.id) === String(priceId));
+      if (idx === -1) return;
+      const p = normalizePriceAlert(db.priceAlerts[idx]);
+      const ack = new Set(Array.isArray(p.acknowledgedBy) ? p.acknowledgedBy : []);
+      if (!ack.has(staffId)) {
+        ack.add(staffId);
+        p.acknowledgedBy = Array.from(ack);
+        p.updatedAt = new Date().toISOString();
+        db.priceAlerts[idx] = p;
+        addLog('Price Alerts', 'SEEN', `${currentUser?.name || staffId} acknowledged price for "${p.item}" (Wholesale: ${formatPHP(p.wholesalePrice)}, Retail: ${formatPHP(p.retailPrice)})`, true);
+        showToast(`Price for ${p.item} marked as seen!`, 'success');
+      }
+      if (fromForcedModal) {
+        closeModal(true);
+      }
+      renderStaffDashboard();
+    }
+
+    function acknowledgeAllPriceAlerts(staffId) {
+      const unread = getUnreadPriceAlertsForStaff(staffId);
+      if (unread.length === 0) return;
+      const nowIso = new Date().toISOString();
+      db.priceAlerts = (db.priceAlerts || []).map(raw => {
+        const p = normalizePriceAlert(raw);
+        const ack = new Set(Array.isArray(p.acknowledgedBy) ? p.acknowledgedBy : []);
+        if (!ack.has(staffId)) {
+          ack.add(staffId);
+          return { ...p, acknowledgedBy: Array.from(ack), updatedAt: nowIso };
+        }
+        return p;
+      });
+      addLog('Price Alerts', 'SEEN_ALL', `${currentUser?.name || staffId} acknowledged ${unread.length} price alert(s).`, true);
+      showToast(`Marked ${unread.length} price alert(s) as seen!`, 'success');
+      renderStaffDashboard();
+    }
+
+    function openPriceAlertModal(editId = null) {
+      const raw = editId ? (db.priceAlerts || []).find(p => String(p.id) === String(editId)) : null;
+      const existing = raw ? normalizePriceAlert(raw) : null;
+      const items = getAllStoreItems();
+
+      openModal(`
+        <datalist id="pa-item-presets">${items.map(it => `<option value="${escapeHtml(it)}"></option>`).join('')}</datalist>
+        <form onsubmit="savePriceAlert(event, '${existing ? escapeHtml(existing.id) : ''}')" class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div class="flex items-center gap-2.5">
+              <div class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                <i data-lucide="tags" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h3 class="text-lg font-extrabold text-slate-900">${existing ? 'Update Price Alert' : 'Add Price Alert'}</h3>
+                <p class="text-xs text-slate-500">Set wholesale and retail prices so staff stay updated.</p>
+              </div>
+            </div>
+            <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="sm:col-span-2">
+              <label class="text-xs font-bold text-slate-600">Item Name</label>
+              <input id="pa-item" type="text" list="pa-item-presets" required value="${existing ? escapeHtml(existing.item) : ''}" placeholder="Select or type item name" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-bold" />
+            </div>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Unit</label>
+              <select id="pa-unit" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold">
+                ${['bag', 'kg', 'sack', 'pcs', 'box'].map(u => `<option value="${u}" ${(existing?.unit || 'bag') === u ? 'selected' : ''}>Per ${u}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3.5">
+              <label class="text-xs font-extrabold uppercase tracking-wider text-emerald-800">Wholesale Price (₱)</label>
+              <input id="pa-wholesale" type="number" step="0.01" min="0" required value="${existing ? existing.wholesalePrice : ''}" placeholder="0.00" class="w-full mt-1.5 px-3 py-2.5 rounded-xl border border-emerald-300 bg-white text-lg font-black text-emerald-950 outline-none focus:border-emerald-600" />
+            </div>
+            <div class="bg-sky-50/70 border border-sky-200 rounded-2xl p-3.5">
+              <label class="text-xs font-extrabold uppercase tracking-wider text-sky-800">Retail Price (₱)</label>
+              <input id="pa-retail" type="number" step="0.01" min="0" required value="${existing ? existing.retailPrice : ''}" placeholder="0.00" class="w-full mt-1.5 px-3 py-2.5 rounded-xl border border-sky-300 bg-white text-lg font-black text-sky-950 outline-none focus:border-sky-600" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="text-xs font-bold text-slate-600">Effective Date</label>
+              <input id="pa-date" type="date" required value="${existing ? escapeHtml(existing.effectiveDate || todayStr()) : todayStr()}" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+            </div>
+            <div>
+              <label class="text-xs font-bold text-slate-600">Price Note / Remarks (optional)</label>
+              <input id="pa-note" type="text" value="${existing ? escapeHtml(existing.note || '') : ''}" placeholder="e.g. New Manila arrival, promo price" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            </div>
+          </div>
+
+          <div class="space-y-2 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+            <label class="inline-flex items-start gap-2.5 text-xs font-semibold text-slate-700 cursor-pointer">
+              <input id="pa-popup" type="checkbox" ${existing?.notifyPopup ? 'checked' : ''} class="w-4 h-4 mt-0.5 accent-emerald-700 rounded" />
+              <span><strong>Pop-up Alert on Staff Portal</strong> — Displays a blocking read-receipt pop-up to staff until they acknowledge the updated price.</span>
+            </label>
+            ${existing ? `
+              <label class="inline-flex items-start gap-2.5 text-xs font-semibold text-slate-700 cursor-pointer pt-1 border-t border-slate-200">
+                <input id="pa-reset-seen" type="checkbox" class="w-4 h-4 mt-0.5 accent-amber-600 rounded" />
+                <span><strong>Notify All Staff Again</strong> — Automatically checked if wholesale or retail price changes.</span>
+              </label>
+            ` : ''}
+          </div>
+
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold hover:bg-slate-50">Cancel</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold inline-flex items-center gap-1.5">
+              <i data-lucide="save" class="w-4 h-4"></i> ${existing ? 'Save Price Update' : 'Post Price Alert'}
+            </button>
+          </div>
+        </form>
+      `, 'max-w-lg');
+    }
+
+    function savePriceAlert(e, editId = '') {
+      e.preventDefault();
+      if (!Array.isArray(db.priceAlerts)) db.priceAlerts = [];
+      const item = (document.getElementById('pa-item')?.value || '').trim();
+      const unit = document.getElementById('pa-unit')?.value || 'bag';
+      const wholesalePrice = Math.max(0, Number(document.getElementById('pa-wholesale')?.value || 0));
+      const retailPrice = Math.max(0, Number(document.getElementById('pa-retail')?.value || 0));
+      const effectiveDate = document.getElementById('pa-date')?.value || todayStr();
+      const note = (document.getElementById('pa-note')?.value || '').trim();
+      const notifyPopup = Boolean(document.getElementById('pa-popup')?.checked);
+      const resetSeenChecked = Boolean(document.getElementById('pa-reset-seen')?.checked);
+
+      if (!item) return showToast('Please enter an item name.', 'error');
+
+      if (!db.settings) db.settings = {};
+      if (!Array.isArray(db.settings.customItems)) db.settings.customItems = [];
+      if (!DEFAULT_ITEMS.includes(item) && !db.settings.customItems.includes(item)) {
+        db.settings.customItems.push(item);
+      }
+
+      const nowIso = new Date().toISOString();
+
+      if (editId) {
+        const idx = db.priceAlerts.findIndex(p => String(p.id) === String(editId));
+        if (idx === -1) return;
+        const prev = normalizePriceAlert(db.priceAlerts[idx]);
+        const wsChanged = Math.abs(wholesalePrice - prev.wholesalePrice) >= 0.005;
+        const rtChanged = Math.abs(retailPrice - prev.retailPrice) >= 0.005;
+        const shouldNotify = wsChanged || rtChanged || resetSeenChecked || (notifyPopup && !prev.notifyPopup);
+
+        db.priceAlerts[idx] = {
+          ...prev,
+          item,
+          unit,
+          wholesalePrice,
+          retailPrice,
+          prevWholesalePrice: wsChanged ? prev.wholesalePrice : prev.prevWholesalePrice,
+          prevRetailPrice: rtChanged ? prev.retailPrice : prev.prevRetailPrice,
+          effectiveDate,
+          note,
+          notifyPopup,
+          acknowledgedBy: shouldNotify ? [] : prev.acknowledgedBy,
+          updatedBy: currentUser?.name || 'Admin',
+          priceChangedAt: shouldNotify ? nowIso : prev.priceChangedAt,
+          updatedAt: nowIso
+        };
+        addLog('Price Alerts', 'UPDATE', `Updated "${item}" (${unit}): Wholesale ${formatPHP(wholesalePrice)}, Retail ${formatPHP(retailPrice)}${shouldNotify ? ' (staff notified)' : ''}`, true);
+        showToast(shouldNotify ? `Updated ${item} — Staff will be notified!` : `Updated ${item}!`, 'success');
+      } else {
+        db.priceAlerts.unshift({
+          id: uid('PRC'),
+          item,
+          unit,
+          wholesalePrice,
+          retailPrice,
+          prevWholesalePrice: null,
+          prevRetailPrice: null,
+          effectiveDate,
+          note,
+          notifyPopup,
+          acknowledgedBy: [],
+          updatedBy: currentUser?.name || 'Admin',
+          priceChangedAt: nowIso,
+          timestamp: nowIso,
+          updatedAt: nowIso
+        });
+        addLog('Price Alerts', 'ADD', `Added price alert for "${item}" (${unit}): Wholesale ${formatPHP(wholesalePrice)}, Retail ${formatPHP(retailPrice)}`, true);
+        showToast(`Price alert posted for ${item}!`, 'success');
+      }
+
+      closeModal();
+      renderActiveTab();
+    }
+
+    function importStoreItemsToPriceAlerts() {
+      if (!Array.isArray(db.priceAlerts)) db.priceAlerts = [];
+      const existingNames = new Set(db.priceAlerts.map(p => String(p.item || '').trim().toLowerCase()));
+      const allItems = getAllStoreItems();
+      const missing = allItems.filter(name => !existingNames.has(name.toLowerCase()));
+      if (missing.length === 0) {
+        showToast('All store items are already in Price Alerts!', 'info');
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const savedPrices = db.settings?.itemPrices || {};
+      missing.forEach(name => {
+        const defaultWs = Number(savedPrices[name] || 0);
+        db.priceAlerts.push({
+          id: uid('PRC'),
+          item: name,
+          unit: 'bag',
+          wholesalePrice: defaultWs,
+          retailPrice: 0,
+          prevWholesalePrice: null,
+          prevRetailPrice: null,
+          effectiveDate: todayStr(),
+          note: '',
+          notifyPopup: false,
+          acknowledgedBy: [],
+          updatedBy: currentUser?.name || 'Admin',
+          priceChangedAt: nowIso,
+          timestamp: nowIso,
+          updatedAt: nowIso
+        });
+      });
+      addLog('Price Alerts', 'IMPORT_ITEMS', `Imported ${missing.length} store item(s) into Price Alerts.`, true);
+      showToast(`Imported ${missing.length} item(s). Edit each item to set wholesale & retail prices.`, 'success');
+      renderActiveTab();
+    }
+
+    function notifyPriceAlertAgain(id) {
+      const idx = (db.priceAlerts || []).findIndex(p => String(p.id) === String(id));
+      if (idx === -1) return;
+      const p = normalizePriceAlert(db.priceAlerts[idx]);
+      const nowIso = new Date().toISOString();
+      db.priceAlerts[idx] = {
+        ...p,
+        acknowledgedBy: [],
+        priceChangedAt: nowIso,
+        updatedAt: nowIso
+      };
+      addLog('Price Alerts', 'RENOTIFY', `Re-sent price alert notification for "${p.item}" to all staff.`, true);
+      showToast(`Notification re-sent for ${p.item}!`, 'success');
+      renderActiveTab();
+    }
+
+    function deletePriceAlert(id) {
+      const target = (db.priceAlerts || []).find(p => String(p.id) === String(id));
+      if (!target) return;
+      openConfirmModal(
+        'Delete Price Alert?',
+        `Remove "${target.item}" from the Price Alerts list across all devices?`,
+        () => {
+          recordDeletedId('priceAlerts', id);
+          db.priceAlerts = (db.priceAlerts || []).filter(p => String(p.id) !== String(id));
+          addLog('Price Alerts', 'DELETE', `Deleted price alert for "${target.item}"`, true);
+          showToast('Price alert deleted.', 'info');
+          renderActiveTab();
+        }
+      );
+    }
+
+    function viewPriceAlertSeenModal(id) {
+      const raw = (db.priceAlerts || []).find(p => String(p.id) === String(id));
+      if (!raw) return;
+      const p = normalizePriceAlert(raw);
+      const activeStaff = (db.staff || []).filter(s => s.active !== false);
+      const ackSet = new Set(Array.isArray(p.acknowledgedBy) ? p.acknowledgedBy : []);
+      const seen = activeStaff.filter(s => ackSet.has(s.id));
+      const pending = activeStaff.filter(s => !ackSet.has(s.id));
+
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 class="text-lg font-extrabold text-slate-900">Staff Seen Status • ${escapeHtml(p.item)}</h3>
+              <p class="text-xs text-slate-500">Wholesale: <strong>${formatPHP(p.wholesalePrice)}</strong> • Retail: <strong>${formatPHP(p.retailPrice)}</strong></p>
+            </div>
+            <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div class="rounded-xl bg-emerald-50 border border-emerald-200 p-3 space-y-1.5">
+              <p class="font-black uppercase text-emerald-800">Seen (${seen.length})</p>
+              ${seen.length === 0 ? '<p class="text-emerald-700/70">No staff have acknowledged yet.</p>' : seen.map(s => `<p class="font-bold text-emerald-900">✓ ${escapeHtml(s.name)}</p>`).join('')}
+            </div>
+            <div class="rounded-xl bg-amber-50 border border-amber-200 p-3 space-y-1.5">
+              <p class="font-black uppercase text-amber-800">Pending (${pending.length})</p>
+              ${pending.length === 0 ? '<p class="text-amber-700/70">All active staff have seen this price!</p>' : pending.map(s => `<p class="font-bold text-amber-900">• ${escapeHtml(s.name)}</p>`).join('')}
+            </div>
+          </div>
+          <div class="flex justify-end gap-2">
+            <button type="button" onclick="closeModal(); notifyPriceAlertAgain('${escapeHtml(p.id)}');" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold">Notify Again</button>
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Close</button>
+          </div>
+        </div>
+      `, 'max-w-md');
+    }
+
+    function renderPriceAlertsTab(container) {
+      const today = todayStr();
+      const all = (db.priceAlerts || [])
+        .map(normalizePriceAlert)
+        .sort((a, b) => Date.parse(b.priceChangedAt || b.updatedAt || 0) - Date.parse(a.priceChangedAt || a.updatedAt || 0));
+      const activeStaffIds = (db.staff || []).filter(s => s.active !== false).map(s => s.id);
+      const q = priceAlertSearch.trim().toLowerCase();
+
+      const updatedTodayCount = all.filter(p => (p.effectiveDate === today) || String(p.priceChangedAt || '').startsWith(today)).length;
+      const pendingSeenCount = all.filter(p => activeStaffIds.some(id => !p.acknowledgedBy.includes(id))).length;
+      const popupCount = all.filter(p => p.notifyPopup).length;
+
+      const filtered = all.filter(p => {
+        const matchQ = !q || `${p.item} ${p.note} ${p.unit}`.toLowerCase().includes(q);
+        const matchF = priceAlertFilter === 'ALL'
+          || (priceAlertFilter === 'TODAY' && ((p.effectiveDate === today) || String(p.priceChangedAt || '').startsWith(today)))
+          || (priceAlertFilter === 'PENDING' && activeStaffIds.some(id => !p.acknowledgedBy.includes(id)))
+          || (priceAlertFilter === 'POPUP' && p.notifyPopup);
+        return matchQ && matchF;
+      });
+
+      container.innerHTML = `
+        <div class="space-y-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-2xl font-extrabold text-slate-900 flex items-center gap-2">
+                Price Alerts
+                ${pendingSeenCount > 0 ? `<span class="px-2.5 py-0.5 rounded-full text-xs font-black bg-amber-400 text-amber-950">${pendingSeenCount} Unseen</span>` : ''}
+              </h2>
+              <p class="text-sm text-slate-500">Keep wholesale and retail prices updated so staff always know current selling prices.</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="importStoreItemsToPriceAlerts()" class="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                <i data-lucide="download" class="w-4 h-4 text-emerald-700"></i> Import Store Items
+              </button>
+              <button onclick="openPriceAlertModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                <i data-lucide="plus" class="w-4 h-4"></i> Add Price Alert
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-slate-400">Listed Items</p><p class="text-2xl font-black text-slate-900 mt-1">${all.length}</p></div>
+            <div class="bg-emerald-50 rounded-2xl p-4 border border-emerald-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-emerald-700">Updated Today</p><p class="text-2xl font-black text-emerald-800 mt-1">${updatedTodayCount}</p></div>
+            <div class="bg-amber-50 rounded-2xl p-4 border border-amber-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-amber-700">Pending Staff Seen</p><p class="text-2xl font-black text-amber-800 mt-1">${pendingSeenCount}</p></div>
+            <div class="bg-indigo-50 rounded-2xl p-4 border border-indigo-200 shadow-sm"><p class="text-[11px] font-bold uppercase text-indigo-700">Pop-up Alerts</p><p class="text-2xl font-black text-indigo-800 mt-1">${popupCount}</p></div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2.5 bg-white p-4 rounded-2xl border border-slate-200">
+            <div class="relative flex-1 min-w-[200px]">
+              <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+              <input id="pa-search-input" type="text" placeholder="Search item or note..." value="${escapeHtml(priceAlertSearch)}"
+                oninput="priceAlertSearch=this.value; renderActiveTab();"
+                class="w-full pl-9 pr-3 py-1.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-emerald-600" />
+            </div>
+            <select onchange="priceAlertFilter=this.value; renderActiveTab();" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
+              <option value="ALL" ${priceAlertFilter === 'ALL' ? 'selected' : ''}>All Items</option>
+              <option value="TODAY" ${priceAlertFilter === 'TODAY' ? 'selected' : ''}>Updated Today</option>
+              <option value="PENDING" ${priceAlertFilter === 'PENDING' ? 'selected' : ''}>Pending Staff Seen</option>
+              <option value="POPUP" ${priceAlertFilter === 'POPUP' ? 'selected' : ''}>Pop-up Alerts</option>
+            </select>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-100">
+                  <tr>
+                    <th class="text-left px-4 py-3">Item / Notes</th>
+                    <th class="text-center px-3 py-3">Unit</th>
+                    <th class="text-right px-4 py-3 bg-emerald-50/60 text-emerald-900">Wholesale</th>
+                    <th class="text-right px-4 py-3 bg-sky-50/60 text-sky-900">Retail</th>
+                    <th class="text-center px-3 py-3">Staff Seen</th>
+                    <th class="text-right px-4 py-3">Actions</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${filtered.length === 0 ? `
+                    <tr>
+                      <td colspan="6" class="px-4 py-10 text-center text-slate-400 text-xs">
+                        ${all.length === 0 ? 'No price alerts yet. Click <strong>Add Price Alert</strong> or <strong>Import Store Items</strong> to start.' : 'No matching price alerts found.'}
+                      </td>
+                    </tr>
+                  ` : filtered.map(p => {
+                    const seenCount = activeStaffIds.filter(id => p.acknowledgedBy.includes(id)).length;
+                    const allSeen = activeStaffIds.length > 0 && seenCount === activeStaffIds.length;
+                    return `
+                      <tr>
+                        <td class="px-4 py-3 min-w-[200px]">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="font-extrabold text-slate-900">${escapeHtml(p.item)}</span>
+                            ${p.notifyPopup ? '<span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[9px] font-black uppercase">Pop-up</span>' : ''}
+                          </div>
+                          <div class="text-[11px] text-slate-500 mt-0.5">
+                            Effective: ${escapeHtml(p.effectiveDate)}${p.note ? ` • ${escapeHtml(p.note)}` : ''}
+                          </div>
+                        </td>
+                        <td class="px-3 py-3 text-center">
+                          <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] font-bold uppercase">${escapeHtml(p.unit)}</span>
+                        </td>
+                        <td class="px-4 py-3 text-right bg-emerald-50/30">
+                          <div class="font-black text-emerald-800 text-base">${formatPHP(p.wholesalePrice)}</div>
+                          <div class="flex justify-end">${renderPriceDeltaHtml(p.wholesalePrice, p.prevWholesalePrice)}</div>
+                        </td>
+                        <td class="px-4 py-3 text-right bg-sky-50/30">
+                          <div class="font-black text-sky-900 text-base">${formatPHP(p.retailPrice)}</div>
+                          <div class="flex justify-end">${renderPriceDeltaHtml(p.retailPrice, p.prevRetailPrice)}</div>
+                        </td>
+                        <td class="px-3 py-3 text-center whitespace-nowrap">
+                          <button type="button" onclick="viewPriceAlertSeenModal('${escapeHtml(p.id)}')" class="px-2.5 py-1 rounded-full text-[11px] font-bold transition ${allSeen ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200' : 'bg-amber-100 text-amber-800 hover:bg-amber-200'}">
+                            ${seenCount}/${activeStaffIds.length} Seen
+                          </button>
+                        </td>
+                        <td class="px-4 py-3 text-right whitespace-nowrap">
+                          <button type="button" onclick="notifyPriceAlertAgain('${escapeHtml(p.id)}')" title="Notify Staff Again" class="p-1.5 text-slate-500 hover:text-amber-600"><i data-lucide="bell-ring" class="w-4 h-4"></i></button>
+                          <button type="button" onclick="openPriceAlertModal('${escapeHtml(p.id)}')" title="Edit Price" class="p-1.5 text-slate-500 hover:text-emerald-700"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                          <button type="button" onclick="deletePriceAlert('${escapeHtml(p.id)}')" title="Delete" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
     }
 
     function openForcedOrderModal(order, staffId, totalUnread) {
@@ -2810,7 +3414,7 @@
 
     function isOrderAssignedToStaff(order, staffId) {
       const assigned = String(order?.assignedStaff || '').trim();
-      if (!assigned) return true; // All Staff
+      if (!assigned) return true;
       const staffObj = (db.staff || []).find(s => String(s.id) === String(staffId));
       const staffName = String(staffObj?.name || currentUser?.name || '').trim().toLowerCase();
       return staffName === assigned.toLowerCase();
@@ -3489,6 +4093,10 @@
       const myAnnouncements = (db.announcements || [])
         .filter(a => a.staffId === staff.id || a.staffId === 'ALL')
         .sort((a, b) => Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0));
+      const allPriceAlerts = (db.priceAlerts || [])
+        .map(normalizePriceAlert)
+        .sort((a, b) => Date.parse(b.priceChangedAt || b.updatedAt || 0) - Date.parse(a.priceChangedAt || a.updatedAt || 0));
+      const myUnreadPriceAlerts = allPriceAlerts.filter(pr => !(Array.isArray(pr.acknowledgedBy) && pr.acknowledgedBy.includes(staff.id)));
       const myDaybook = (db.daybookEntries || []).map(normalizeDaybookEntry).filter(d => d.staffId === staff.id).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0));
       const unreadDaybookReviews = myDaybook.filter(d => (d.status === 'Approved' || d.status === 'Rejected') && !d.seenByStaff);
 
@@ -3553,9 +4161,11 @@
             const staffNoticesBadge = staffUnreadAnns + staffUnreadOffs;
             const staffPayrollBadge = unreadWithdrawals.length + unreadAbsents.length;
             const staffDaybookBadge = unreadDaybookReviews.length;
+            const staffPricesBadge = myUnreadPriceAlerts.length;
             const tabs = [
               { id: 'home', label: 'Home', icon: 'home', badge: 0 },
               { id: 'orders', label: 'Orders', icon: 'truck', badge: staffOrdersBadge },
+              { id: 'prices', label: 'Prices', icon: 'tags', badge: staffPricesBadge },
               { id: 'daybook', label: 'Daybook', icon: 'book-open-check', badge: staffDaybookBadge },
               { id: 'notices', label: 'Notices', icon: 'megaphone', badge: staffNoticesBadge },
               { id: 'payroll', label: 'Payroll', icon: 'wallet', badge: staffPayrollBadge }
@@ -3563,8 +4173,19 @@
             return `
               <main class="flex-1 max-w-3xl w-full mx-auto p-4 sm:p-6 pb-24 space-y-5">
                 ${staffActiveTab === 'home' ? `
-                  ${(staffOrdersBadge > 0 || staffNoticesBadge > 0) ? `
+                  ${(staffOrdersBadge > 0 || staffNoticesBadge > 0 || staffPricesBadge > 0) ? `
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      ${staffPricesBadge > 0 ? `
+                        <button type="button" onclick="switchStaffTab('prices')" class="p-3.5 rounded-2xl bg-emerald-50 border-2 border-emerald-400 hover:bg-emerald-100 flex items-center justify-between gap-2 text-left transition">
+                          <div class="flex items-center gap-2.5">
+                            <div class="w-9 h-9 rounded-xl bg-emerald-700 text-white flex items-center justify-center shrink-0 animate-pulse"><i data-lucide="tags" class="w-4 h-4"></i></div>
+                            <div>
+                              <p class="text-xs font-black text-emerald-950">${staffPricesBadge} Price Alert(s)</p>
+                              <p class="text-[11px] text-emerald-800">Tap to view wholesale &amp; retail prices →</p>
+                            </div>
+                          </div>
+                        </button>
+                      ` : ''}
                       ${staffOrdersBadge > 0 ? `
                         <button type="button" onclick="switchStaffTab('orders')" class="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 flex items-center justify-between gap-2 text-left transition">
                           <div class="flex items-center gap-2.5">
@@ -3589,117 +4210,188 @@
                       ` : ''}
                     </div>
                   ` : ''}
-                              <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
-              <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-                <div>
-                  <h2 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="calendar-check" class="w-5 h-5 text-emerald-600"></i> Today's Attendance (${today})</h2>
-                  <p class="text-xs text-slate-500">Time In on/before <strong>${cutoffFormatted}</strong> = <strong>Present</strong> (${formatPHP(staff.rate)}); after <strong>${cutoffFormatted}</strong> = <strong>Half Day</strong> (${formatPHP(staff.rate * 0.5)}).</p>
-                </div>
-                <span class="px-3 py-1 rounded-full text-xs font-bold ${attendanceBadgeClass}">${attendanceBadgeText}</span>
-              </div>
-              ${attendanceActionHtml}
-            </section>
-
-
-                              ${(unreadWithdrawals.length > 0 || unreadAbsents.length > 0) ? `
-              <section class="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-5 border-2 border-amber-400 shadow-xl space-y-3">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400 text-amber-950 text-xs font-black uppercase tracking-wider"><i data-lucide="bell-ring" class="w-3.5 h-3.5"></i> Request Status Update</div>
-                  <span class="text-xs font-bold text-amber-200">${unreadWithdrawals.length + unreadAbsents.length} new update(s)</span>
-                </div>
-                <div class="space-y-2.5">
-                  ${unreadWithdrawals.map(r => {
-                    const isApp = r.status === 'Approved';
-                    return `
-                      <div class="rounded-2xl p-4 ${isApp ? 'bg-emerald-500/15 border border-emerald-300/40' : 'bg-rose-500/20 border border-rose-400/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div class="space-y-1">
-                          <div class="flex flex-wrap items-center gap-2">
-                            <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isApp ? 'bg-emerald-400 text-emerald-950' : 'bg-rose-500 text-white'}">${escapeHtml(r.status)}</span>
-                            <span class="font-black text-sm">Cash Advance (Vale) • ${formatPHP(r.amount)}</span>
-                          </div>
-                          <p class="text-xs text-slate-200">Date: <strong>${escapeHtml(r.date)}</strong>${r.note ? ` • Note: <strong>${escapeHtml(r.note)}</strong>` : ''}</p>
-                        </div>
-                        <button onclick="acknowledgeWithdrawalNotice('${r.id}')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-amber-100 text-slate-900 text-xs font-black shrink-0 inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>
+                  <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                      <div>
+                        <h2 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="calendar-check" class="w-5 h-5 text-emerald-600"></i> Today's Attendance (${today})</h2>
+                        <p class="text-xs text-slate-500">Time In on/before <strong>${cutoffFormatted}</strong> = <strong>Present</strong> (${formatPHP(staff.rate)}); after <strong>${cutoffFormatted}</strong> = <strong>Half Day</strong> (${formatPHP(staff.rate * 0.5)}).</p>
                       </div>
-                    `;
-                  }).join('')}
-                  ${unreadAbsents.map(r => {
-                    const isApp = r.status === 'Approved';
-                    return `
-                      <div class="rounded-2xl p-4 ${isApp ? 'bg-emerald-500/15 border border-emerald-300/40' : 'bg-rose-500/20 border border-rose-400/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div class="space-y-1">
-                          <div class="flex flex-wrap items-center gap-2">
-                            <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isApp ? 'bg-emerald-400 text-emerald-950' : 'bg-rose-500 text-white'}">${escapeHtml(r.status)}</span>
-                            <span class="font-black text-sm">Absent / Leave • ${escapeHtml(r.date)}</span>
-                          </div>
-                          <p class="text-xs text-slate-200">Reason: <strong>${escapeHtml(r.reason || '-')}</strong></p>
-                        </div>
-                        <button onclick="acknowledgeAbsentNotice('${r.id}')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-amber-100 text-slate-900 text-xs font-black shrink-0 inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>
+                      <span class="px-3 py-1 rounded-full text-xs font-bold ${attendanceBadgeClass}">${attendanceBadgeText}</span>
+                    </div>
+                    ${attendanceActionHtml}
+                  </section>
+
+                  ${(unreadWithdrawals.length > 0 || unreadAbsents.length > 0) ? `
+                    <section class="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-5 border-2 border-amber-400 shadow-xl space-y-3">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400 text-amber-950 text-xs font-black uppercase tracking-wider"><i data-lucide="bell-ring" class="w-3.5 h-3.5"></i> Request Status Update</div>
+                        <span class="text-xs font-bold text-amber-200">${unreadWithdrawals.length + unreadAbsents.length} new update(s)</span>
                       </div>
-                    `;
-                  }).join('')}
-                </div>
-              </section>
-            ` : ''}
-
-
-                              ${unreadDaybookReviews.length > 0 ? `
-              <section class="rounded-3xl bg-gradient-to-br from-emerald-950 via-slate-900 to-emerald-900 text-white p-5 border-2 border-emerald-400 shadow-xl space-y-3">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-400 text-emerald-950 text-xs font-black uppercase tracking-wider"><i data-lucide="bell-ring" class="w-3.5 h-3.5"></i> Daybook Review Notification</div>
-                  <span class="text-xs font-bold text-emerald-200">${unreadDaybookReviews.length} new update(s)</span>
-                </div>
-                <div class="space-y-2.5">
-                  ${unreadDaybookReviews.map(d => {
-                    const v = Number(d.variance || 0);
-                    const isApproved = d.status === 'Approved';
-                    return `
-                      <div class="rounded-2xl p-4 ${isApproved ? 'bg-emerald-500/15 border border-emerald-300/40' : 'bg-rose-500/20 border border-rose-400/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div class="space-y-1">
-                          <div class="flex flex-wrap items-center gap-2">
-                            <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isApproved ? 'bg-emerald-400 text-emerald-950' : 'bg-rose-500 text-white'}">${escapeHtml(d.status)}</span>
-                            <span class="font-black text-sm">${escapeHtml(d.date)} • ${escapeHtml(d.shift || 'Closing')}</span>
-                            <span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold ${v < 0 ? 'bg-rose-500 text-white' : v > 0 ? 'bg-amber-300 text-amber-950' : 'bg-sky-400 text-slate-950'}">${escapeHtml(varianceStatusLabel(v))}: ${(v > 0 ? '+' : '') + formatPHP(v)}</span>
-                          </div>
-                          <p class="text-xs text-emerald-100">Cash Bills: <strong>${formatPHP(d.cashCounted)}</strong> • Total: <strong>${formatPHP(d.totalCollected)}</strong>${d.adminNote ? ` • Admin Note: <strong>${escapeHtml(d.adminNote)}</strong>` : ''}</p>
-                        </div>
-                        <button onclick="acknowledgeDaybookNotice('${d.id}')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-100 text-slate-900 text-xs font-black shrink-0 inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>
+                      <div class="space-y-2.5">
+                        ${unreadWithdrawals.map(r => {
+                          const isApp = r.status === 'Approved';
+                          return `
+                            <div class="rounded-2xl p-4 ${isApp ? 'bg-emerald-500/15 border border-emerald-300/40' : 'bg-rose-500/20 border border-rose-400/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div class="space-y-1">
+                                <div class="flex flex-wrap items-center gap-2">
+                                  <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isApp ? 'bg-emerald-400 text-emerald-950' : 'bg-rose-500 text-white'}">${escapeHtml(r.status)}</span>
+                                  <span class="font-black text-sm">Cash Advance (Vale) • ${formatPHP(r.amount)}</span>
+                                </div>
+                                <p class="text-xs text-slate-200">Date: <strong>${escapeHtml(r.date)}</strong>${r.note ? ` • Note: <strong>${escapeHtml(r.note)}</strong>` : ''}</p>
+                              </div>
+                              <button onclick="acknowledgeWithdrawalNotice('${r.id}')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-amber-100 text-slate-900 text-xs font-black shrink-0 inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>
+                            </div>
+                          `;
+                        }).join('')}
+                        ${unreadAbsents.map(r => {
+                          const isApp = r.status === 'Approved';
+                          return `
+                            <div class="rounded-2xl p-4 ${isApp ? 'bg-emerald-500/15 border border-emerald-300/40' : 'bg-rose-500/20 border border-rose-400/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div class="space-y-1">
+                                <div class="flex flex-wrap items-center gap-2">
+                                  <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isApp ? 'bg-emerald-400 text-emerald-950' : 'bg-rose-500 text-white'}">${escapeHtml(r.status)}</span>
+                                  <span class="font-black text-sm">Absent / Leave • ${escapeHtml(r.date)}</span>
+                                </div>
+                                <p class="text-xs text-slate-200">Reason: <strong>${escapeHtml(r.reason || '-')}</strong></p>
+                              </div>
+                              <button onclick="acknowledgeAbsentNotice('${r.id}')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-amber-100 text-slate-900 text-xs font-black shrink-0 inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>
+                            </div>
+                          `;
+                        }).join('')}
                       </div>
+                    </section>
+                  ` : ''}
+
+                  ${unreadDaybookReviews.length > 0 ? `
+                    <section class="rounded-3xl bg-gradient-to-br from-emerald-950 via-slate-900 to-emerald-900 text-white p-5 border-2 border-emerald-400 shadow-xl space-y-3">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-400 text-emerald-950 text-xs font-black uppercase tracking-wider"><i data-lucide="bell-ring" class="w-3.5 h-3.5"></i> Daybook Review Notification</div>
+                        <span class="text-xs font-bold text-emerald-200">${unreadDaybookReviews.length} new update(s)</span>
+                      </div>
+                      <div class="space-y-2.5">
+                        ${unreadDaybookReviews.map(d => {
+                          const v = Number(d.variance || 0);
+                          const isApproved = d.status === 'Approved';
+                          return `
+                            <div class="rounded-2xl p-4 ${isApproved ? 'bg-emerald-500/15 border border-emerald-300/40' : 'bg-rose-500/20 border border-rose-400/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div class="space-y-1">
+                                <div class="flex flex-wrap items-center gap-2">
+                                  <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isApproved ? 'bg-emerald-400 text-emerald-950' : 'bg-rose-500 text-white'}">${escapeHtml(d.status)}</span>
+                                  <span class="font-black text-sm">${escapeHtml(d.date)} • ${escapeHtml(d.shift || 'Closing')}</span>
+                                  <span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold ${v < 0 ? 'bg-rose-500 text-white' : v > 0 ? 'bg-amber-300 text-amber-950' : 'bg-sky-400 text-slate-950'}">${escapeHtml(varianceStatusLabel(v))}: ${(v > 0 ? '+' : '') + formatPHP(v)}</span>
+                                </div>
+                                <p class="text-xs text-emerald-100">Cash Bills: <strong>${formatPHP(d.cashCounted)}</strong> • Total: <strong>${formatPHP(d.totalCollected)}</strong>${d.adminNote ? ` • Admin Note: <strong>${escapeHtml(d.adminNote)}</strong>` : ''}</p>
+                              </div>
+                              <button onclick="acknowledgeDaybookNotice('${d.id}')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-100 text-slate-900 text-xs font-black shrink-0 inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>
+                            </div>
+                          `;
+                        }).join('')}
+                      </div>
+                    </section>
+                  ` : ''}
+
+                  <section class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                      <p class="text-[11px] font-bold uppercase text-amber-700 flex items-center gap-1.5"><i data-lucide="hand-coins" class="w-3.5 h-3.5"></i> Cash Advance / Vale</p>
+                      <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
+                        <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${wdCount.pending} Pending</span>
+                        <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${wdCount.approved} Approved</span>
+                        ${wdCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${wdCount.rejected} Rejected</span>` : ''}
+                      </div>
+                    </div>
+                    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                      <p class="text-[11px] font-bold uppercase text-rose-700 flex items-center gap-1.5"><i data-lucide="calendar-x" class="w-3.5 h-3.5"></i> Absent / Leave</p>
+                      <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
+                        <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${absCount.pending} Pending</span>
+                        <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${absCount.approved} Approved</span>
+                        ${absCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${absCount.rejected} Rejected</span>` : ''}
+                      </div>
+                    </div>
+                    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                      <p class="text-[11px] font-bold uppercase text-emerald-700 flex items-center gap-1.5"><i data-lucide="book-open-check" class="w-3.5 h-3.5"></i> Daybook Status</p>
+                      <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
+                        <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${dbkCount.pending} Pending</span>
+                        <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${dbkCount.approved} Approved</span>
+                        ${dbkCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${dbkCount.rejected} Rejected</span>` : ''}
+                      </div>
+                    </div>
+                  </section>
+                ` : ''}
+
+                ${staffActiveTab === 'prices' ? `
+                  ${(() => {
+                    const pq = staffPriceSearch.trim().toLowerCase();
+                    const visiblePrices = allPriceAlerts.filter(pr => !pq || `${pr.item} ${pr.note} ${pr.unit}`.toLowerCase().includes(pq));
+                    return `
+                      <section class="space-y-4">
+                        <div class="bg-emerald-900 text-white rounded-3xl p-5 shadow-md flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <h2 class="text-lg font-black flex items-center gap-2">
+                              <i data-lucide="tags" class="w-5 h-5 text-amber-300"></i> Price Alerts &amp; Rate Board
+                            </h2>
+                            <p class="text-xs text-emerald-200 mt-0.5">Always check wholesale and retail prices before quoting customers.</p>
+                          </div>
+                          ${myUnreadPriceAlerts.length > 0 ? `
+                            <button type="button" onclick="acknowledgeAllPriceAlerts('${escapeHtml(staff.id)}')" class="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-amber-950 text-xs font-black shadow inline-flex items-center gap-1.5">
+                              <i data-lucide="check-check" class="w-4 h-4"></i> Mark All Seen (${myUnreadPriceAlerts.length})
+                            </button>
+                          ` : `
+                            <span class="px-3 py-1 rounded-full bg-white/15 text-emerald-100 text-xs font-bold inline-flex items-center gap-1"><i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i> All Up to Date</span>
+                          `}
+                        </div>
+
+                        <div class="relative">
+                          <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                          <input id="staff-pa-search-input" type="text" placeholder="Search item name..." value="${escapeHtml(staffPriceSearch)}"
+                            oninput="staffPriceSearch=this.value; renderStaffDashboard();"
+                            class="w-full pl-10 pr-4 py-3 rounded-2xl border border-slate-200 bg-white text-sm font-semibold shadow-sm outline-none focus:border-emerald-600" />
+                        </div>
+
+                        ${visiblePrices.length === 0 ? `
+                          <div class="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
+                            <i data-lucide="tags" class="w-8 h-8 text-slate-300 mx-auto"></i>
+                            <p class="text-sm font-bold text-slate-600">${allPriceAlerts.length === 0 ? 'No prices posted yet.' : 'No matching items found.'}</p>
+                            <p class="text-xs text-slate-400">Admin will update wholesale and retail prices here.</p>
+                          </div>
+                        ` : `
+                          <div class="space-y-3">
+                            ${visiblePrices.map(pr => {
+                              const isAck = Array.isArray(pr.acknowledgedBy) && pr.acknowledgedBy.includes(staff.id);
+                              return `
+                                <div class="bg-white rounded-2xl border-2 ${isAck ? 'border-slate-200' : 'border-emerald-400 ring-2 ring-emerald-100'} p-4 shadow-sm space-y-3">
+                                  <div class="flex flex-wrap items-start justify-between gap-2">
+                                    <div class="space-y-0.5 min-w-0">
+                                      <div class="flex flex-wrap items-center gap-2">
+                                        <h3 class="text-base sm:text-lg font-black text-slate-900">${escapeHtml(pr.item)}</h3>
+                                        <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-black uppercase">Per ${escapeHtml(pr.unit)}</span>
+                                        ${!isAck ? '<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black uppercase animate-pulse">UPDATED</span>' : ''}
+                                      </div>
+                                      <p class="text-[11px] text-slate-500">Effective: <strong>${escapeHtml(pr.effectiveDate)}</strong>${pr.note ? ` • ${escapeHtml(pr.note)}` : ''}</p>
+                                    </div>
+                                    ${isAck
+                                      ? '<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-800 text-[11px] font-bold shrink-0"><i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i> Seen</span>'
+                                      : `<button type="button" onclick="acknowledgePriceAlert('${escapeHtml(pr.id)}', '${escapeHtml(staff.id)}', false)" class="px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black inline-flex items-center gap-1.5 shadow-sm shrink-0"><i data-lucide="check" class="w-3.5 h-3.5"></i> Mark as Seen</button>`}
+                                  </div>
+                                  <div class="grid grid-cols-2 gap-3">
+                                    <div class="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5">
+                                      <p class="text-[10px] font-black uppercase tracking-wider text-emerald-700">Wholesale Price</p>
+                                      <p class="text-xl sm:text-2xl font-black text-emerald-950 mt-0.5">${formatPHP(pr.wholesalePrice)}</p>
+                                      ${renderPriceDeltaHtml(pr.wholesalePrice, pr.prevWholesalePrice)}
+                                    </div>
+                                    <div class="rounded-2xl bg-sky-50 border border-sky-200 p-3.5">
+                                      <p class="text-[10px] font-black uppercase tracking-wider text-sky-700">Retail Price</p>
+                                      <p class="text-xl sm:text-2xl font-black text-sky-950 mt-0.5">${formatPHP(pr.retailPrice)}</p>
+                                      ${renderPriceDeltaHtml(pr.retailPrice, pr.prevRetailPrice)}
+                                    </div>
+                                  </div>
+                                </div>
+                              `;
+                            }).join('')}
+                          </div>
+                        `}
+                      </section>
                     `;
-                  }).join('')}
-                </div>
-              </section>
-            ` : ''}
-
-
-                              <section class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
-                <p class="text-[11px] font-bold uppercase text-amber-700 flex items-center gap-1.5"><i data-lucide="hand-coins" class="w-3.5 h-3.5"></i> Cash Advance / Vale</p>
-                <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
-                  <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${wdCount.pending} Pending</span>
-                  <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${wdCount.approved} Approved</span>
-                  ${wdCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${wdCount.rejected} Rejected</span>` : ''}
-                </div>
-              </div>
-              <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
-                <p class="text-[11px] font-bold uppercase text-rose-700 flex items-center gap-1.5"><i data-lucide="calendar-x" class="w-3.5 h-3.5"></i> Absent / Leave</p>
-                <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
-                  <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${absCount.pending} Pending</span>
-                  <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${absCount.approved} Approved</span>
-                  ${absCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${absCount.rejected} Rejected</span>` : ''}
-                </div>
-              </div>
-              <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
-                <p class="text-[11px] font-bold uppercase text-emerald-700 flex items-center gap-1.5"><i data-lucide="book-open-check" class="w-3.5 h-3.5"></i> Daybook Status</p>
-                <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
-                  <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${dbkCount.pending} Pending</span>
-                  <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${dbkCount.approved} Approved</span>
-                  ${dbkCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${dbkCount.rejected} Rejected</span>` : ''}
-                </div>
-              </div>
-            </section>
-
-
+                  })()}
                 ` : ''}
 
                 ${staffActiveTab === 'orders' ? `
@@ -3759,159 +4451,155 @@
                       <p class="text-xs text-slate-400">Completed orders move automatically to Order History.</p>
                     </div>
                   ` : `
-                                ${(() => {
-              const activeStaffOrders = (db.orders || [])
-                .filter(o => o.status !== 'Draft' && o.status !== 'Completed' && o.status !== 'Cancelled')
-                .sort((a, b) => String(a.scheduleDate || '').localeCompare(String(b.scheduleDate || '')) || String(a.scheduleTime || '').localeCompare(String(b.scheduleTime || '')));
-              if (activeStaffOrders.length === 0) return '';
-              return `
-                <section class="bg-white rounded-3xl border-2 border-indigo-200 shadow-sm overflow-hidden">
-                  <div class="px-5 py-3 bg-indigo-900 text-white flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-2 font-extrabold text-sm">
-                      <i data-lucide="truck" class="w-4 h-4 text-amber-300"></i> Delivery &amp; Pick-up Schedule
-                    </div>
-                    <span class="px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-black">${activeStaffOrders.length} active</span>
-                  </div>
-                  <div class="divide-y divide-slate-100">
-                    ${activeStaffOrders.map(o => {
-                      const isDel = o.type === 'Delivery';
-                      const isPrepareDel = isDel && o.status === 'Prepare for Delivery';
-                      const isLive = isPrepareDel || o.status === 'On Delivery' || o.status === 'Pick-up is Coming';
-                      const isOverdue = Boolean(o.scheduleDate && o.scheduleDate < today);
-                      const stCls = isLive
-                        ? (isPrepareDel ? 'bg-violet-100 text-violet-900 border-violet-300 animate-pulse' : (isDel ? 'bg-amber-100 text-amber-900 border-amber-300 animate-pulse' : 'bg-sky-100 text-sky-900 border-sky-300 animate-pulse'))
-                        : 'bg-slate-100 text-slate-700 border-slate-200';
-                      const isOrderAck = Array.isArray(o.acknowledgedBy) && o.acknowledgedBy.includes(staff.id);
-                      const isAssignedToMe = isOrderAssignedToStaff(o, staff.id);
-                      const assignedLabel = String(o.assignedStaff || '').trim();
+                    ${(() => {
+                      const activeStaffOrders = (db.orders || [])
+                        .filter(o => o.status !== 'Draft' && o.status !== 'Completed' && o.status !== 'Cancelled')
+                        .sort((a, b) => String(a.scheduleDate || '').localeCompare(String(b.scheduleDate || '')) || String(a.scheduleTime || '').localeCompare(String(b.scheduleTime || '')));
+                      if (activeStaffOrders.length === 0) return '';
                       return `
-                        <div class="p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${isLive ? (isDel ? 'bg-amber-50/40' : 'bg-sky-50/40') : ''}">
-                          <div class="space-y-2 min-w-0 flex-1">
-                            <div class="flex flex-wrap items-center gap-1.5">
-                              <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${isDel ? 'bg-indigo-100 text-indigo-800' : 'bg-teal-100 text-teal-800'}">${escapeHtml(o.type)}</span>
-                              ${!(Array.isArray(o.acknowledgedBy) && o.acknowledgedBy.includes(staff.id)) ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black uppercase animate-pulse">NEW</span>` : ''}
-                              <span class="px-2 py-0.5 rounded-full text-[10px] font-black border ${stCls}">${escapeHtml(o.status)}</span>
-                              ${isOverdue ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-300 text-[9px] font-black uppercase">Overdue</span>` : ''}
-                              <span class="text-xs font-bold ${isOverdue ? 'text-rose-600' : 'text-slate-500'}">${escapeHtml(o.scheduleDate)}${o.scheduleTime ? ' • ' + escapeHtml(formatTime12Hr(o.scheduleTime)) : ''}</span>
+                        <section class="bg-white rounded-3xl border-2 border-indigo-200 shadow-sm overflow-hidden">
+                          <div class="px-5 py-3 bg-indigo-900 text-white flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-2 font-extrabold text-sm">
+                              <i data-lucide="truck" class="w-4 h-4 text-amber-300"></i> Delivery &amp; Pick-up Schedule
                             </div>
-                            <p class="text-sm sm:text-base font-extrabold text-slate-900">${escapeHtml(o.customerName)}${o.contact ? ` <span class="text-xs font-semibold text-slate-500">(${escapeHtml(o.contact)})</span>` : ''}</p>
-                            ${isPrepareDel ? `<div class="px-3 py-2 rounded-xl bg-violet-100 border border-violet-300 text-xs font-extrabold text-violet-950 flex items-center gap-2"><i data-lucide="package-open" class="w-4 h-4 text-violet-700 shrink-0"></i> Please prepare ${escapeHtml(o.customerName)}'s items for delivery. Once ready, tap <strong>Ready — Out for Delivery</strong>.</div>` : ''}
-                            ${(!isDel && o.status === 'Pick-up is Coming') ? `<div class="px-3 py-2 rounded-xl bg-sky-100 border border-sky-300 text-xs font-extrabold text-sky-950 flex items-center gap-2"><i data-lucide="package-open" class="w-4 h-4 text-sky-700 shrink-0"></i> Please prepare ${escapeHtml(o.customerName)}'s order — customer is on the way for pick-up!</div>` : ''}
-                            ${renderOrderItemsListHtml(o, true)}
-                            ${o.notes ? `<p class="text-xs text-slate-600 pt-0.5"><strong>Notes:</strong> ${escapeHtml(o.notes)}</p>` : ''}
+                            <span class="px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-black">${activeStaffOrders.length} active</span>
                           </div>
-                          <div class="flex flex-col gap-2 shrink-0">
-                            ${!isAssignedToMe ? `
-                              <span class="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 text-slate-500 border border-slate-200 text-xs font-bold">
-                                <i data-lucide="lock" class="w-3.5 h-3.5"></i> Assigned to ${escapeHtml(assignedLabel)}
-                              </span>
-                            ` : `
-                              ${!isOrderAck
-                                ? `<button type="button" onclick="acknowledgeOrder('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}', false)" class="px-3.5 py-2 rounded-xl text-xs font-black shadow-sm ${isDel ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-sky-600 hover:bg-sky-700 text-white'} inline-flex items-center justify-center gap-1.5"><i data-lucide="check" class="w-3.5 h-3.5"></i> Mark Received</button>`
-                                : `<span class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-bold"><i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-600"></i> Noted</span>`}
-                              ${(isDel && (o.status === 'Scheduled' || o.status === 'Prepare for Delivery')) ? `
-                                <button type="button" onclick="staffMarkOrderOnDelivery('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}')" class="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black shadow-md inline-flex items-center justify-center gap-1.5">
-                                  <i data-lucide="truck" class="w-4 h-4"></i> ${isPrepareDel ? 'Ready — Out for Delivery' : 'Out for Delivery'}
-                                </button>
-                              ` : ''}
-                              ${(o.status === 'On Delivery' || o.status === 'Pick-up is Coming') ? `
-                                <button type="button" onclick="staffConfirmOrderReceivedByCustomer('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}')" class="px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black shadow-md inline-flex items-center justify-center gap-1.5">
-                                  <i data-lucide="package-check" class="w-4 h-4"></i> Customer Received
-                                </button>
-                              ` : ''}
-                            `}
+                          <div class="divide-y divide-slate-100">
+                            ${activeStaffOrders.map(o => {
+                              const isDel = o.type === 'Delivery';
+                              const isPrepareDel = isDel && o.status === 'Prepare for Delivery';
+                              const isLive = isPrepareDel || o.status === 'On Delivery' || o.status === 'Pick-up is Coming';
+                              const isOverdue = Boolean(o.scheduleDate && o.scheduleDate < today);
+                              const stCls = isLive
+                                ? (isPrepareDel ? 'bg-violet-100 text-violet-900 border-violet-300 animate-pulse' : (isDel ? 'bg-amber-100 text-amber-900 border-amber-300 animate-pulse' : 'bg-sky-100 text-sky-900 border-sky-300 animate-pulse'))
+                                : 'bg-slate-100 text-slate-700 border-slate-200';
+                              const isOrderAck = Array.isArray(o.acknowledgedBy) && o.acknowledgedBy.includes(staff.id);
+                              const isAssignedToMe = isOrderAssignedToStaff(o, staff.id);
+                              const assignedLabel = String(o.assignedStaff || '').trim();
+                              return `
+                                <div class="p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${isLive ? (isDel ? 'bg-amber-50/40' : 'bg-sky-50/40') : ''}">
+                                  <div class="space-y-2 min-w-0 flex-1">
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                      <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${isDel ? 'bg-indigo-100 text-indigo-800' : 'bg-teal-100 text-teal-800'}">${escapeHtml(o.type)}</span>
+                                      ${!(Array.isArray(o.acknowledgedBy) && o.acknowledgedBy.includes(staff.id)) ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black uppercase animate-pulse">NEW</span>` : ''}
+                                      <span class="px-2 py-0.5 rounded-full text-[10px] font-black border ${stCls}">${escapeHtml(o.status)}</span>
+                                      ${isOverdue ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-300 text-[9px] font-black uppercase">Overdue</span>` : ''}
+                                      <span class="text-xs font-bold ${isOverdue ? 'text-rose-600' : 'text-slate-500'}">${escapeHtml(o.scheduleDate)}${o.scheduleTime ? ' • ' + escapeHtml(formatTime12Hr(o.scheduleTime)) : ''}</span>
+                                    </div>
+                                    <p class="text-sm sm:text-base font-extrabold text-slate-900">${escapeHtml(o.customerName)}${o.contact ? ` <span class="text-xs font-semibold text-slate-500">(${escapeHtml(o.contact)})</span>` : ''}</p>
+                                    ${isPrepareDel ? `<div class="px-3 py-2 rounded-xl bg-violet-100 border border-violet-300 text-xs font-extrabold text-violet-950 flex items-center gap-2"><i data-lucide="package-open" class="w-4 h-4 text-violet-700 shrink-0"></i> Please prepare ${escapeHtml(o.customerName)}'s items for delivery. Once ready, tap <strong>Ready — Out for Delivery</strong>.</div>` : ''}
+                                    ${(!isDel && o.status === 'Pick-up is Coming') ? `<div class="px-3 py-2 rounded-xl bg-sky-100 border border-sky-300 text-xs font-extrabold text-sky-950 flex items-center gap-2"><i data-lucide="package-open" class="w-4 h-4 text-sky-700 shrink-0"></i> Please prepare ${escapeHtml(o.customerName)}'s order — customer is on the way for pick-up!</div>` : ''}
+                                    ${renderOrderItemsListHtml(o, true)}
+                                    ${o.notes ? `<p class="text-xs text-slate-600 pt-0.5"><strong>Notes:</strong> ${escapeHtml(o.notes)}</p>` : ''}
+                                  </div>
+                                  <div class="flex flex-col gap-2 shrink-0">
+                                    ${!isAssignedToMe ? `
+                                      <span class="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 text-slate-500 border border-slate-200 text-xs font-bold">
+                                        <i data-lucide="lock" class="w-3.5 h-3.5"></i> Assigned to ${escapeHtml(assignedLabel)}
+                                      </span>
+                                    ` : `
+                                      ${!isOrderAck
+                                        ? `<button type="button" onclick="acknowledgeOrder('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}', false)" class="px-3.5 py-2 rounded-xl text-xs font-black shadow-sm ${isDel ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-sky-600 hover:bg-sky-700 text-white'} inline-flex items-center justify-center gap-1.5"><i data-lucide="check" class="w-3.5 h-3.5"></i> Mark Received</button>`
+                                        : `<span class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-bold"><i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-600"></i> Noted</span>`}
+                                      ${(isDel && (o.status === 'Scheduled' || o.status === 'Prepare for Delivery')) ? `
+                                        <button type="button" onclick="staffMarkOrderOnDelivery('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}')" class="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black shadow-md inline-flex items-center justify-center gap-1.5">
+                                          <i data-lucide="truck" class="w-4 h-4"></i> ${isPrepareDel ? 'Ready — Out for Delivery' : 'Out for Delivery'}
+                                        </button>
+                                      ` : ''}
+                                      ${(o.status === 'On Delivery' || o.status === 'Pick-up is Coming') ? `
+                                        <button type="button" onclick="staffConfirmOrderReceivedByCustomer('${escapeHtml(o.id)}', '${escapeHtml(staff.id)}')" class="px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black shadow-md inline-flex items-center justify-center gap-1.5">
+                                          <i data-lucide="package-check" class="w-4 h-4"></i> Customer Received
+                                        </button>
+                                      ` : ''}
+                                    `}
+                                  </div>
+                                </div>
+                              `;
+                            }).join('')}
                           </div>
-                        </div>
+                        </section>
                       `;
-                    }).join('')}
-                  </div>
-                </section>
-              `;
-            })()}
-
+                    })()}
                   `) : ''}
                 ` : ''}
 
                 ${staffActiveTab === 'daybook' ? `
-                              ${unreadDaybookReviews.length > 0 ? `
-              <section class="rounded-3xl bg-gradient-to-br from-emerald-950 via-slate-900 to-emerald-900 text-white p-5 border-2 border-emerald-400 shadow-xl space-y-3">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-400 text-emerald-950 text-xs font-black uppercase tracking-wider"><i data-lucide="bell-ring" class="w-3.5 h-3.5"></i> Daybook Review Notification</div>
-                  <span class="text-xs font-bold text-emerald-200">${unreadDaybookReviews.length} new update(s)</span>
-                </div>
-                <div class="space-y-2.5">
-                  ${unreadDaybookReviews.map(d => {
-                    const v = Number(d.variance || 0);
-                    const isApproved = d.status === 'Approved';
-                    return `
-                      <div class="rounded-2xl p-4 ${isApproved ? 'bg-emerald-500/15 border border-emerald-300/40' : 'bg-rose-500/20 border border-rose-400/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div class="space-y-1">
-                          <div class="flex flex-wrap items-center gap-2">
-                            <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isApproved ? 'bg-emerald-400 text-emerald-950' : 'bg-rose-500 text-white'}">${escapeHtml(d.status)}</span>
-                            <span class="font-black text-sm">${escapeHtml(d.date)} • ${escapeHtml(d.shift || 'Closing')}</span>
-                            <span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold ${v < 0 ? 'bg-rose-500 text-white' : v > 0 ? 'bg-amber-300 text-amber-950' : 'bg-sky-400 text-slate-950'}">${escapeHtml(varianceStatusLabel(v))}: ${(v > 0 ? '+' : '') + formatPHP(v)}</span>
-                          </div>
-                          <p class="text-xs text-emerald-100">Cash Bills: <strong>${formatPHP(d.cashCounted)}</strong> • Total: <strong>${formatPHP(d.totalCollected)}</strong>${d.adminNote ? ` • Admin Note: <strong>${escapeHtml(d.adminNote)}</strong>` : ''}</p>
-                        </div>
-                        <button onclick="acknowledgeDaybookNotice('${d.id}')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-100 text-slate-900 text-xs font-black shrink-0 inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>
+                  ${unreadDaybookReviews.length > 0 ? `
+                    <section class="rounded-3xl bg-gradient-to-br from-emerald-950 via-slate-900 to-emerald-900 text-white p-5 border-2 border-emerald-400 shadow-xl space-y-3">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-400 text-emerald-950 text-xs font-black uppercase tracking-wider"><i data-lucide="bell-ring" class="w-3.5 h-3.5"></i> Daybook Review Notification</div>
+                        <span class="text-xs font-bold text-emerald-200">${unreadDaybookReviews.length} new update(s)</span>
                       </div>
-                    `;
-                  }).join('')}
-                </div>
-              </section>
-            ` : ''}
-
-
-                              <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
-              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                <div class="flex items-center gap-2.5">
-                  <div class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center"><i data-lucide="book-open-check" class="w-5 h-5"></i></div>
-                  <div><h2 class="font-bold text-slate-800 text-base">Daily Collection Daybook (Bills Counter)</h2><p class="text-xs text-slate-500">Count your actual cash &amp; submit for Admin review.</p></div>
-                </div>
-                <button type="button" onclick="clearDaybookDenoms('sdbk')" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-red-50 hover:text-red-600 text-xs font-bold text-slate-600">Clear Bills</button>
-              </div>
-              <div class="grid grid-cols-2 gap-3">
-                <div><label class="text-[11px] font-bold uppercase text-slate-500">Date</label><input id="sdbk-date" type="date" value="${today}" onchange="onStaffDaybookDateChange()" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold" /></div>
-                <div><label class="text-[11px] font-bold uppercase text-slate-500">Shift</label><select id="sdbk-shift" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-semibold"><option value="Morning">Morning</option><option value="Afternoon">Afternoon</option><option value="Closing" selected>Closing</option></select></div>
-              </div>
-              <div class="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 flex items-center gap-2 text-xs text-slate-600">
-                <i data-lucide="eye-off" class="w-4 h-4 text-emerald-700 shrink-0"></i>
-                <span><strong>Blind Count Mode:</strong> Enter only your actual cash count, GCash/online payments, and expenses. Only Admin can view the expected daybook and review variances.</span>
-              </div>
-              ${renderDenomGridHtml('sdbk', {})}
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div><label class="text-[11px] font-bold uppercase text-slate-500">GCash / Bank / Online (₱)</label><input id="sdbk-digital" type="number" min="0" step="0.01" value="0" oninput="recalcDaybookForm('sdbk')" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" /></div>
-                <div><label class="text-[11px] font-bold uppercase text-slate-500">Expenses / Deductions (₱)</label><input id="sdbk-expenses" type="number" min="0" step="0.01" value="0" oninput="recalcDaybookForm('sdbk')" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" /></div>
-              </div>
-              <div class="grid grid-cols-2 bg-slate-900 text-white p-4 rounded-xl text-center">
-                <div><p class="text-[10px] text-slate-400 uppercase">Cash Bills</p><p id="sdbk-cash-total" class="text-base font-black text-emerald-300">₱0.00</p></div>
-                <div><p class="text-[10px] text-slate-400 uppercase">Total Collected</p><p id="sdbk-total-collected" class="text-base font-black text-white">₱0.00</p></div>
-              </div>
-              <div class="flex flex-col sm:flex-row gap-2.5">
-                <input id="sdbk-notes" type="text" placeholder="Notes (e.g. pamasahe, labor, stall collection)..." class="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-                <button type="button" onclick="submitStaffDaybook('${staff.id}')" class="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-sm shadow-sm flex items-center justify-center gap-2 shrink-0"><i data-lucide="send" class="w-4 h-4"></i> Submit for Approval</button>
-              </div>
-              ${myDaybook.length > 0 ? `
-                <div class="pt-2 border-t border-slate-100">
-                  <p class="text-xs font-bold uppercase text-slate-400 mb-2">My Daybook Submissions &amp; Status</p>
-                  <div class="overflow-x-auto max-h-56 overflow-y-auto rounded-xl border border-slate-200">
-                    <table class="w-full text-xs">
-                      <thead class="bg-slate-50 text-slate-500 uppercase"><tr><th class="text-left px-3 py-2">Date</th><th class="text-center px-3 py-2">Approval</th><th class="text-right px-3 py-2">Total</th><th class="text-right px-3 py-2">Result</th><th class="text-left px-3 py-2">Admin Note</th><th class="text-right px-3 py-2">Print</th></tr></thead>
-                      <tbody class="divide-y divide-slate-100">
-                        ${myDaybook.slice(0, 12).map(d => {
+                      <div class="space-y-2.5">
+                        ${unreadDaybookReviews.map(d => {
                           const v = Number(d.variance || 0);
-                          const isReviewed = d.status === 'Approved' || d.status === 'Rejected';
-                          const stCls = d.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : d.status === 'Rejected' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800';
-                          return `<tr><td class="px-3 py-2 font-semibold whitespace-nowrap">${escapeHtml(d.date)}</td><td class="px-3 py-2 text-center"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${stCls}">${escapeHtml(d.status || 'Pending')}</span></td><td class="px-3 py-2 text-right font-black">${formatPHP(d.totalCollected)}</td><td class="px-3 py-2 text-right font-bold whitespace-nowrap ${!isReviewed ? 'text-slate-400' : v < 0 ? 'text-rose-600' : v > 0 ? 'text-emerald-700' : 'text-blue-600'}">${!isReviewed ? 'Pending Admin' : `${(v > 0 ? '+' : '') + formatPHP(v)}`}</td><td class="px-3 py-2 text-slate-600 max-w-[160px] truncate">${escapeHtml(isReviewed ? (d.adminNote || '-') : 'Waiting for review')}</td><td class="px-3 py-2 text-right"><button onclick="printDaybookThermal80mm('${d.id}', ${!isReviewed})" class="px-2 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-800 font-bold inline-flex items-center gap-1"><i data-lucide="printer" class="w-3 h-3"></i> 80mm</button></td></tr>`;
+                          const isApproved = d.status === 'Approved';
+                          return `
+                            <div class="rounded-2xl p-4 ${isApproved ? 'bg-emerald-500/15 border border-emerald-300/40' : 'bg-rose-500/20 border border-rose-400/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div class="space-y-1">
+                                <div class="flex flex-wrap items-center gap-2">
+                                  <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isApproved ? 'bg-emerald-400 text-emerald-950' : 'bg-rose-500 text-white'}">${escapeHtml(d.status)}</span>
+                                  <span class="font-black text-sm">${escapeHtml(d.date)} • ${escapeHtml(d.shift || 'Closing')}</span>
+                                  <span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold ${v < 0 ? 'bg-rose-500 text-white' : v > 0 ? 'bg-amber-300 text-amber-950' : 'bg-sky-400 text-slate-950'}">${escapeHtml(varianceStatusLabel(v))}: ${(v > 0 ? '+' : '') + formatPHP(v)}</span>
+                                </div>
+                                <p class="text-xs text-emerald-100">Cash Bills: <strong>${formatPHP(d.cashCounted)}</strong> • Total: <strong>${formatPHP(d.totalCollected)}</strong>${d.adminNote ? ` • Admin Note: <strong>${escapeHtml(d.adminNote)}</strong>` : ''}</p>
+                              </div>
+                              <button onclick="acknowledgeDaybookNotice('${d.id}')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-100 text-slate-900 text-xs font-black shrink-0 inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>
+                            </div>
+                          `;
                         }).join('')}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              ` : ''}
-            </section>
+                      </div>
+                    </section>
+                  ` : ''}
 
-
+                  <section class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                      <div class="flex items-center gap-2.5">
+                        <div class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center"><i data-lucide="book-open-check" class="w-5 h-5"></i></div>
+                        <div><h2 class="font-bold text-slate-800 text-base">Daily Collection Daybook (Bills Counter)</h2><p class="text-xs text-slate-500">Count your actual cash &amp; submit for Admin review.</p></div>
+                      </div>
+                      <button type="button" onclick="clearDaybookDenoms('sdbk')" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-red-50 hover:text-red-600 text-xs font-bold text-slate-600">Clear Bills</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                      <div><label class="text-[11px] font-bold uppercase text-slate-500">Date</label><input id="sdbk-date" type="date" value="${today}" onchange="onStaffDaybookDateChange()" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold" /></div>
+                      <div><label class="text-[11px] font-bold uppercase text-slate-500">Shift</label><select id="sdbk-shift" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-semibold"><option value="Morning">Morning</option><option value="Afternoon">Afternoon</option><option value="Closing" selected>Closing</option></select></div>
+                    </div>
+                    <div class="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 flex items-center gap-2 text-xs text-slate-600">
+                      <i data-lucide="eye-off" class="w-4 h-4 text-emerald-700 shrink-0"></i>
+                      <span><strong>Blind Count Mode:</strong> Enter only your actual cash count, GCash/online payments, and expenses. Only Admin can view the expected daybook and review variances.</span>
+                    </div>
+                    ${renderDenomGridHtml('sdbk', {})}
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div><label class="text-[11px] font-bold uppercase text-slate-500">GCash / Bank / Online (₱)</label><input id="sdbk-digital" type="number" min="0" step="0.01" value="0" oninput="recalcDaybookForm('sdbk')" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" /></div>
+                      <div><label class="text-[11px] font-bold uppercase text-slate-500">Expenses / Deductions (₱)</label><input id="sdbk-expenses" type="number" min="0" step="0.01" value="0" oninput="recalcDaybookForm('sdbk')" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" /></div>
+                    </div>
+                    <div class="grid grid-cols-2 bg-slate-900 text-white p-4 rounded-xl text-center">
+                      <div><p class="text-[10px] text-slate-400 uppercase">Cash Bills</p><p id="sdbk-cash-total" class="text-base font-black text-emerald-300">₱0.00</p></div>
+                      <div><p class="text-[10px] text-slate-400 uppercase">Total Collected</p><p id="sdbk-total-collected" class="text-base font-black text-white">₱0.00</p></div>
+                    </div>
+                    <div class="flex flex-col sm:flex-row gap-2.5">
+                      <input id="sdbk-notes" type="text" placeholder="Notes (e.g. fare, labor, stall collection)..." class="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+                      <button type="button" onclick="submitStaffDaybook('${staff.id}')" class="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-sm shadow-sm flex items-center justify-center gap-2 shrink-0"><i data-lucide="send" class="w-4 h-4"></i> Submit for Approval</button>
+                    </div>
+                    ${myDaybook.length > 0 ? `
+                      <div class="pt-2 border-t border-slate-100">
+                        <p class="text-xs font-bold uppercase text-slate-400 mb-2">My Daybook Submissions &amp; Status</p>
+                        <div class="overflow-x-auto max-h-56 overflow-y-auto rounded-xl border border-slate-200">
+                          <table class="w-full text-xs">
+                            <thead class="bg-slate-50 text-slate-500 uppercase"><tr><th class="text-left px-3 py-2">Date</th><th class="text-center px-3 py-2">Approval</th><th class="text-right px-3 py-2">Total</th><th class="text-right px-3 py-2">Result</th><th class="text-left px-3 py-2">Admin Note</th><th class="text-right px-3 py-2">Print</th></tr></thead>
+                            <tbody class="divide-y divide-slate-100">
+                              ${myDaybook.slice(0, 12).map(d => {
+                                const v = Number(d.variance || 0);
+                                const isReviewed = d.status === 'Approved' || d.status === 'Rejected';
+                                const stCls = d.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : d.status === 'Rejected' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800';
+                                return `<tr><td class="px-3 py-2 font-semibold whitespace-nowrap">${escapeHtml(d.date)}</td><td class="px-3 py-2 text-center"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${stCls}">${escapeHtml(d.status || 'Pending')}</span></td><td class="px-3 py-2 text-right font-black">${formatPHP(d.totalCollected)}</td><td class="px-3 py-2 text-right font-bold whitespace-nowrap ${!isReviewed ? 'text-slate-400' : v < 0 ? 'text-rose-600' : v > 0 ? 'text-emerald-700' : 'text-blue-600'}">${!isReviewed ? 'Pending Admin' : `${(v > 0 ? '+' : '') + formatPHP(v)}`}</td><td class="px-3 py-2 text-slate-600 max-w-[160px] truncate">${escapeHtml(isReviewed ? (d.adminNote || '-') : 'Waiting for review')}</td><td class="px-3 py-2 text-right"><button onclick="printDaybookThermal80mm('${d.id}', ${!isReviewed})" class="px-2 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-800 font-bold inline-flex items-center gap-1"><i data-lucide="printer" class="w-3 h-3"></i> 80mm</button></td></tr>`;
+                              }).join('')}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ` : ''}
+                  </section>
                 ` : ''}
 
                 ${staffActiveTab === 'notices' ? `
@@ -3922,264 +4610,258 @@
                       <p class="text-xs text-slate-400">No announcements or off-duty notices right now.</p>
                     </div>
                   ` : `
-                                ${(() => {
-              if (myAnnouncements.length === 0) return '';
-              const unreadCount = myAnnouncements.filter(a => !(Array.isArray(a.acknowledgedBy) && a.acknowledgedBy.includes(staff.id))).length;
-              const hasUrgentUnread = myAnnouncements.some(a => a.priority === 'Urgent' && !(Array.isArray(a.acknowledgedBy) && a.acknowledgedBy.includes(staff.id)));
-              return `
-              <section class="bg-white rounded-3xl border-2 ${hasUrgentUnread ? 'border-rose-500 ring-2 ring-rose-200' : (unreadCount > 0 ? 'border-amber-400' : 'border-emerald-500/40')} shadow-md overflow-hidden">
-                <div class="px-5 py-3.5 ${hasUrgentUnread ? 'bg-rose-800' : 'bg-emerald-900'} text-white flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-2 font-extrabold text-sm">
-                    <i data-lucide="${hasUrgentUnread ? 'shield-alert' : 'megaphone'}" class="w-4 h-4 text-amber-300"></i> Store Announcements
-                  </div>
-                  <div class="flex items-center gap-2">
-                    ${unreadCount > 0 ? `<span class="px-2.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black uppercase animate-pulse">${unreadCount} UNREAD</span>` : ''}
-                    <span class="text-xs font-bold ${hasUrgentUnread ? 'text-rose-100' : 'text-emerald-200'}">${myAnnouncements.length} notice(s)</span>
-                  </div>
-                </div>
-                ${hasUrgentUnread ? `<div class="px-5 py-2.5 bg-rose-50 border-b border-rose-200 text-xs font-bold text-rose-800 flex items-center gap-2"><i data-lucide="lock" class="w-3.5 h-3.5 shrink-0"></i> Time-In &amp; Daybook submission are locked until all URGENT announcements are marked as seen.</div>` : ''}
-                <div class="divide-y divide-slate-100">
-                  ${myAnnouncements.map(a => {
-                    const ackList = Array.isArray(a.acknowledgedBy) ? a.acknowledgedBy : [];
-                    const isAck = ackList.includes(staff.id);
-                    const pCls = a.priority === 'Urgent'
-                      ? 'bg-rose-100 text-rose-800 border-rose-200'
-                      : a.priority === 'Important'
-                        ? 'bg-amber-100 text-amber-900 border-amber-200'
-                        : 'bg-emerald-50 text-emerald-800 border-emerald-200';
-                    const rowBg = isAck ? 'bg-white' : (a.priority === 'Urgent' ? 'bg-rose-50/70' : 'bg-amber-50/50');
-                    return `
-                      <div class="p-4 sm:p-5 ${rowBg} flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                        <div class="space-y-1.5 min-w-0">
-                          <div class="flex flex-wrap items-center gap-2">
-                            <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${pCls}">${escapeHtml(a.priority || 'Normal')}</span>
-                            <span class="font-extrabold text-slate-900 text-sm">${escapeHtml(a.title)}</span>
-                            <span class="text-[11px] text-slate-400">${escapeHtml(a.date)}</span>
-                            ${!isAck ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black uppercase">NEW</span>` : ''}
-                          </div>
-                          <p class="text-sm text-slate-700 whitespace-pre-line leading-relaxed">${escapeHtml(a.message)}</p>
-                        </div>
-                        <div class="shrink-0">
-                          ${isAck
-                            ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-800 text-[11px] font-bold"><i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i> Seen</span>`
-                            : `<button onclick="acknowledgeAnnouncement('${a.id}', '${staff.id}')" class="px-3.5 py-2 rounded-xl ${a.priority === 'Urgent' ? 'bg-rose-700 hover:bg-rose-800' : 'bg-emerald-700 hover:bg-emerald-800'} text-white text-xs font-black inline-flex items-center gap-1.5 shadow-sm"><i data-lucide="check" class="w-3.5 h-3.5"></i> Mark as Seen</button>`}
-                        </div>
-                      </div>
-                    `;
-                  }).join('')}
-                </div>
-              </section>`;
-            })()}
-
-
-                                ${upcomingOffDuty.length > 0 ? `
-              <section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-rose-950 via-indigo-950 to-slate-950 text-white p-5 sm:p-6 border-2 border-amber-400 shadow-2xl space-y-3.5">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400 text-amber-950 text-xs font-black uppercase tracking-wider shadow"><span class="w-2 h-2 rounded-full bg-rose-700 animate-ping"></span> OFF-DUTY / NO DUTY NOTICE</div>
-                  <div class="flex items-center gap-2">
                     ${(() => {
-                      const uCount = upcomingOffDuty.filter(n => !(Array.isArray(n.acknowledgedBy) && n.acknowledgedBy.includes(staff.id))).length;
-                      return uCount > 0 ? `<span class="px-2.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black uppercase animate-pulse">${uCount} UNREAD</span>` : '';
-                    })()}
-                    <span class="text-xs font-bold text-amber-200">${upcomingOffDuty.length} active notice(s)</span>
-                  </div>
-                </div>
-                <div class="space-y-2.5">
-                  ${upcomingOffDuty.map(n => {
-                    const isToday = n.date === today;
-                    const ackList = Array.isArray(n.acknowledgedBy) ? n.acknowledgedBy : [];
-                    const isAck = ackList.includes(staff.id);
-                    return `
-                      <div class="rounded-2xl p-4 ${isToday ? 'bg-rose-600/30 border-2 border-rose-400' : 'bg-white/10 border border-amber-300/40'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div class="space-y-1">
-                          <div class="flex flex-wrap items-center gap-2">
-                            <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isToday ? 'bg-rose-500 text-white' : 'bg-amber-300 text-amber-950'}">${isToday ? 'TODAY • NO DUTY' : 'UPCOMING • NO DUTY'}</span>
-                            <span class="text-base sm:text-lg font-black text-white">${escapeHtml(formatDayName(n.date))} <span class="text-xs font-mono text-amber-200">(${escapeHtml(n.date)})</span></span>
-                            ${!isAck ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black uppercase">NEW</span>` : ''}
+                      if (myAnnouncements.length === 0) return '';
+                      const unreadCount = myAnnouncements.filter(a => !(Array.isArray(a.acknowledgedBy) && a.acknowledgedBy.includes(staff.id))).length;
+                      const hasUrgentUnread = myAnnouncements.some(a => a.priority === 'Urgent' && !(Array.isArray(a.acknowledgedBy) && a.acknowledgedBy.includes(staff.id)));
+                      return `
+                        <section class="bg-white rounded-3xl border-2 ${hasUrgentUnread ? 'border-rose-500 ring-2 ring-rose-200' : (unreadCount > 0 ? 'border-amber-400' : 'border-emerald-500/40')} shadow-md overflow-hidden">
+                          <div class="px-5 py-3.5 ${hasUrgentUnread ? 'bg-rose-800' : 'bg-emerald-900'} text-white flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-2 font-extrabold text-sm">
+                              <i data-lucide="${hasUrgentUnread ? 'shield-alert' : 'megaphone'}" class="w-4 h-4 text-amber-300"></i> Store Announcements
+                            </div>
+                            <div class="flex items-center gap-2">
+                              ${unreadCount > 0 ? `<span class="px-2.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black uppercase animate-pulse">${unreadCount} UNREAD</span>` : ''}
+                              <span class="text-xs font-bold ${hasUrgentUnread ? 'text-rose-100' : 'text-emerald-200'}">${myAnnouncements.length} notice(s)</span>
+                            </div>
                           </div>
-                          <p class="text-sm font-semibold text-amber-100">${escapeHtml(n.reason || 'No duty scheduled for this day.')}</p>
-                        </div>
-                        <div class="shrink-0">
-                          ${isAck
-                            ? `<span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-xs font-extrabold"><i data-lucide="check-circle-2" class="w-4 h-4"></i> Seen / Noted</span>`
-                            : `<button onclick="acknowledgeOffDutyNotice('${n.id}', '${staff.id}')" class="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-amber-950 text-xs font-black shadow-lg transition inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>`}
-                        </div>
-                      </div>
-                    `;
-                  }).join('')}
-                </div>
-              </section>
-            ` : ''}
+                          ${hasUrgentUnread ? `<div class="px-5 py-2.5 bg-rose-50 border-b border-rose-200 text-xs font-bold text-rose-800 flex items-center gap-2"><i data-lucide="lock" class="w-3.5 h-3.5 shrink-0"></i> Time-In &amp; Daybook submission are locked until all URGENT announcements are marked as seen.</div>` : ''}
+                          <div class="divide-y divide-slate-100">
+                            ${myAnnouncements.map(a => {
+                              const ackList = Array.isArray(a.acknowledgedBy) ? a.acknowledgedBy : [];
+                              const isAck = ackList.includes(staff.id);
+                              const pCls = a.priority === 'Urgent'
+                                ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                : a.priority === 'Important'
+                                  ? 'bg-amber-100 text-amber-900 border-amber-200'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200';
+                              const rowBg = isAck ? 'bg-white' : (a.priority === 'Urgent' ? 'bg-rose-50/70' : 'bg-amber-50/50');
+                              return `
+                                <div class="p-4 sm:p-5 ${rowBg} flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                                  <div class="space-y-1.5 min-w-0">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                      <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${pCls}">${escapeHtml(a.priority || 'Normal')}</span>
+                                      <span class="font-extrabold text-slate-900 text-sm">${escapeHtml(a.title)}</span>
+                                      <span class="text-[11px] text-slate-400">${escapeHtml(a.date)}</span>
+                                      ${!isAck ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black uppercase">NEW</span>` : ''}
+                                    </div>
+                                    <p class="text-sm text-slate-700 whitespace-pre-line leading-relaxed">${escapeHtml(a.message)}</p>
+                                  </div>
+                                  <div class="shrink-0">
+                                    ${isAck
+                                      ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-800 text-[11px] font-bold"><i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i> Seen</span>`
+                                      : `<button onclick="acknowledgeAnnouncement('${a.id}', '${staff.id}')" class="px-3.5 py-2 rounded-xl ${a.priority === 'Urgent' ? 'bg-rose-700 hover:bg-rose-800' : 'bg-emerald-700 hover:bg-emerald-800'} text-white text-xs font-black inline-flex items-center gap-1.5 shadow-sm"><i data-lucide="check" class="w-3.5 h-3.5"></i> Mark as Seen</button>`}
+                                  </div>
+                                </div>
+                              `;
+                            }).join('')}
+                          </div>
+                        </section>`;
+                    })()}
 
-
+                    ${upcomingOffDuty.length > 0 ? `
+                      <section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-rose-950 via-indigo-950 to-slate-950 text-white p-5 sm:p-6 border-2 border-amber-400 shadow-2xl space-y-3.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400 text-amber-950 text-xs font-black uppercase tracking-wider shadow"><span class="w-2 h-2 rounded-full bg-rose-700 animate-ping"></span> OFF-DUTY / NO DUTY NOTICE</div>
+                          <div class="flex items-center gap-2">
+                            ${(() => {
+                              const uCount = upcomingOffDuty.filter(n => !(Array.isArray(n.acknowledgedBy) && n.acknowledgedBy.includes(staff.id))).length;
+                              return uCount > 0 ? `<span class="px-2.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black uppercase animate-pulse">${uCount} UNREAD</span>` : '';
+                            })()}
+                            <span class="text-xs font-bold text-amber-200">${upcomingOffDuty.length} active notice(s)</span>
+                          </div>
+                        </div>
+                        <div class="space-y-2.5">
+                          ${upcomingOffDuty.map(n => {
+                            const isToday = n.date === today;
+                            const ackList = Array.isArray(n.acknowledgedBy) ? n.acknowledgedBy : [];
+                            const isAck = ackList.includes(staff.id);
+                            return `
+                              <div class="rounded-2xl p-4 ${isToday ? 'bg-rose-600/30 border-2 border-rose-400' : 'bg-white/10 border border-amber-300/40'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div class="space-y-1">
+                                  <div class="flex flex-wrap items-center gap-2">
+                                    <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isToday ? 'bg-rose-500 text-white' : 'bg-amber-300 text-amber-950'}">${isToday ? 'TODAY • NO DUTY' : 'UPCOMING • NO DUTY'}</span>
+                                    <span class="text-base sm:text-lg font-black text-white">${escapeHtml(formatDayName(n.date))} <span class="text-xs font-mono text-amber-200">(${escapeHtml(n.date)})</span></span>
+                                    ${!isAck ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black uppercase">NEW</span>` : ''}
+                                  </div>
+                                  <p class="text-sm font-semibold text-amber-100">${escapeHtml(n.reason || 'No duty scheduled for this day.')}</p>
+                                </div>
+                                <div class="shrink-0">
+                                  ${isAck
+                                    ? `<span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-xs font-extrabold"><i data-lucide="check-circle-2" class="w-4 h-4"></i> Seen / Noted</span>`
+                                    : `<button onclick="acknowledgeOffDutyNotice('${n.id}', '${staff.id}')" class="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-amber-950 text-xs font-black shadow-lg transition inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>`}
+                                </div>
+                              </div>
+                            `;
+                          }).join('')}
+                        </div>
+                      </section>
+                    ` : ''}
                   `}
                 ` : ''}
 
                 ${staffActiveTab === 'payroll' ? `
-                              ${(unreadWithdrawals.length > 0 || unreadAbsents.length > 0) ? `
-              <section class="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-5 border-2 border-amber-400 shadow-xl space-y-3">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400 text-amber-950 text-xs font-black uppercase tracking-wider"><i data-lucide="bell-ring" class="w-3.5 h-3.5"></i> Request Status Update</div>
-                  <span class="text-xs font-bold text-amber-200">${unreadWithdrawals.length + unreadAbsents.length} new update(s)</span>
-                </div>
-                <div class="space-y-2.5">
-                  ${unreadWithdrawals.map(r => {
-                    const isApp = r.status === 'Approved';
-                    return `
-                      <div class="rounded-2xl p-4 ${isApp ? 'bg-emerald-500/15 border border-emerald-300/40' : 'bg-rose-500/20 border border-rose-400/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div class="space-y-1">
-                          <div class="flex flex-wrap items-center gap-2">
-                            <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isApp ? 'bg-emerald-400 text-emerald-950' : 'bg-rose-500 text-white'}">${escapeHtml(r.status)}</span>
-                            <span class="font-black text-sm">Cash Advance (Vale) • ${formatPHP(r.amount)}</span>
-                          </div>
-                          <p class="text-xs text-slate-200">Date: <strong>${escapeHtml(r.date)}</strong>${r.note ? ` • Note: <strong>${escapeHtml(r.note)}</strong>` : ''}</p>
-                        </div>
-                        <button onclick="acknowledgeWithdrawalNotice('${r.id}')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-amber-100 text-slate-900 text-xs font-black shrink-0 inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>
+                  ${(unreadWithdrawals.length > 0 || unreadAbsents.length > 0) ? `
+                    <section class="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-5 border-2 border-amber-400 shadow-xl space-y-3">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400 text-amber-950 text-xs font-black uppercase tracking-wider"><i data-lucide="bell-ring" class="w-3.5 h-3.5"></i> Request Status Update</div>
+                        <span class="text-xs font-bold text-amber-200">${unreadWithdrawals.length + unreadAbsents.length} new update(s)</span>
                       </div>
-                    `;
-                  }).join('')}
-                  ${unreadAbsents.map(r => {
-                    const isApp = r.status === 'Approved';
-                    return `
-                      <div class="rounded-2xl p-4 ${isApp ? 'bg-emerald-500/15 border border-emerald-300/40' : 'bg-rose-500/20 border border-rose-400/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div class="space-y-1">
-                          <div class="flex flex-wrap items-center gap-2">
-                            <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isApp ? 'bg-emerald-400 text-emerald-950' : 'bg-rose-500 text-white'}">${escapeHtml(r.status)}</span>
-                            <span class="font-black text-sm">Absent / Leave • ${escapeHtml(r.date)}</span>
-                          </div>
-                          <p class="text-xs text-slate-200">Reason: <strong>${escapeHtml(r.reason || '-')}</strong></p>
-                        </div>
-                        <button onclick="acknowledgeAbsentNotice('${r.id}')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-amber-100 text-slate-900 text-xs font-black shrink-0 inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>
+                      <div class="space-y-2.5">
+                        ${unreadWithdrawals.map(r => {
+                          const isApp = r.status === 'Approved';
+                          return `
+                            <div class="rounded-2xl p-4 ${isApp ? 'bg-emerald-500/15 border border-emerald-300/40' : 'bg-rose-500/20 border border-rose-400/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div class="space-y-1">
+                                <div class="flex flex-wrap items-center gap-2">
+                                  <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isApp ? 'bg-emerald-400 text-emerald-950' : 'bg-rose-500 text-white'}">${escapeHtml(r.status)}</span>
+                                  <span class="font-black text-sm">Cash Advance (Vale) • ${formatPHP(r.amount)}</span>
+                                </div>
+                                <p class="text-xs text-slate-200">Date: <strong>${escapeHtml(r.date)}</strong>${r.note ? ` • Note: <strong>${escapeHtml(r.note)}</strong>` : ''}</p>
+                              </div>
+                              <button onclick="acknowledgeWithdrawalNotice('${r.id}')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-amber-100 text-slate-900 text-xs font-black shrink-0 inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>
+                            </div>
+                          `;
+                        }).join('')}
+                        ${unreadAbsents.map(r => {
+                          const isApp = r.status === 'Approved';
+                          return `
+                            <div class="rounded-2xl p-4 ${isApp ? 'bg-emerald-500/15 border border-emerald-300/40' : 'bg-rose-500/20 border border-rose-400/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div class="space-y-1">
+                                <div class="flex flex-wrap items-center gap-2">
+                                  <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${isApp ? 'bg-emerald-400 text-emerald-950' : 'bg-rose-500 text-white'}">${escapeHtml(r.status)}</span>
+                                  <span class="font-black text-sm">Absent / Leave • ${escapeHtml(r.date)}</span>
+                                </div>
+                                <p class="text-xs text-slate-200">Reason: <strong>${escapeHtml(r.reason || '-')}</strong></p>
+                              </div>
+                              <button onclick="acknowledgeAbsentNotice('${r.id}')" class="px-3.5 py-2 rounded-xl bg-white hover:bg-amber-100 text-slate-900 text-xs font-black shrink-0 inline-flex items-center gap-1.5"><i data-lucide="check" class="w-4 h-4"></i> Mark as Seen</button>
+                            </div>
+                          `;
+                        }).join('')}
                       </div>
-                    `;
-                  }).join('')}
-                </div>
-              </section>
-            ` : ''}
+                    </section>
+                  ` : ''}
 
+                  <section class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                      <p class="text-[11px] font-bold uppercase text-amber-700 flex items-center gap-1.5"><i data-lucide="hand-coins" class="w-3.5 h-3.5"></i> Cash Advance / Vale</p>
+                      <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
+                        <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${wdCount.pending} Pending</span>
+                        <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${wdCount.approved} Approved</span>
+                        ${wdCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${wdCount.rejected} Rejected</span>` : ''}
+                      </div>
+                    </div>
+                    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                      <p class="text-[11px] font-bold uppercase text-rose-700 flex items-center gap-1.5"><i data-lucide="calendar-x" class="w-3.5 h-3.5"></i> Absent / Leave</p>
+                      <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
+                        <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${absCount.pending} Pending</span>
+                        <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${absCount.approved} Approved</span>
+                        ${absCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${absCount.rejected} Rejected</span>` : ''}
+                      </div>
+                    </div>
+                    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                      <p class="text-[11px] font-bold uppercase text-emerald-700 flex items-center gap-1.5"><i data-lucide="book-open-check" class="w-3.5 h-3.5"></i> Daybook Status</p>
+                      <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
+                        <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${dbkCount.pending} Pending</span>
+                        <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${dbkCount.approved} Approved</span>
+                        ${dbkCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${dbkCount.rejected} Rejected</span>` : ''}
+                      </div>
+                    </div>
+                  </section>
 
-                              <section class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
-                <p class="text-[11px] font-bold uppercase text-amber-700 flex items-center gap-1.5"><i data-lucide="hand-coins" class="w-3.5 h-3.5"></i> Cash Advance / Vale</p>
-                <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
-                  <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${wdCount.pending} Pending</span>
-                  <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${wdCount.approved} Approved</span>
-                  ${wdCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${wdCount.rejected} Rejected</span>` : ''}
-                </div>
-              </div>
-              <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
-                <p class="text-[11px] font-bold uppercase text-rose-700 flex items-center gap-1.5"><i data-lucide="calendar-x" class="w-3.5 h-3.5"></i> Absent / Leave</p>
-                <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
-                  <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${absCount.pending} Pending</span>
-                  <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${absCount.approved} Approved</span>
-                  ${absCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${absCount.rejected} Rejected</span>` : ''}
-                </div>
-              </div>
-              <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
-                <p class="text-[11px] font-bold uppercase text-emerald-700 flex items-center gap-1.5"><i data-lucide="book-open-check" class="w-3.5 h-3.5"></i> Daybook Status</p>
-                <div class="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
-                  <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${dbkCount.pending} Pending</span>
-                  <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${dbkCount.approved} Approved</span>
-                  ${dbkCount.rejected > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${dbkCount.rejected} Rejected</span>` : ''}
-                </div>
-              </div>
-            </section>
+                  <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-xs font-bold uppercase text-slate-500">Payroll Period</span>
+                    <div class="flex items-center gap-2">
+                      <input type="date" value="${payrollStart}" onchange="payrollStart=this.value; renderStaffDashboard();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold" />
+                      <span class="text-slate-400 text-xs">to</span>
+                      <input type="date" value="${payrollEnd}" onchange="payrollEnd=this.value; renderStaffDashboard();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold" />
+                    </div>
+                  </div>
 
+                  <section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-600 via-emerald-700 to-teal-900 text-white p-6 sm:p-8 shadow-xl text-center space-y-3">
+                    <p class="text-xs text-emerald-100">NET PAY (${payrollStart} to ${payrollEnd})</p>
+                    <div class="text-4xl sm:text-6xl font-black tracking-tight py-1">${formatPHP(p.netPay)}</div>
+                    <div class="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                      <button onclick="openWithdrawalRequestModal('${staff.id}')" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-amber-950 font-extrabold text-sm shadow-lg transition"><i data-lucide="hand-coins" class="w-4 h-4"></i> Request Cash Advance (Vale)</button>
+                      <button onclick="openAbsentRequestModal('${staff.id}')" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/30 font-extrabold text-sm shadow-lg transition"><i data-lucide="calendar-x" class="w-4 h-4"></i> Request Absent / Leave</button>
+                    </div>
+                  </section>
 
-                              <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-bold uppercase text-slate-500">Payroll Period</span>
-              <div class="flex items-center gap-2">
-                <input type="date" value="${payrollStart}" onchange="payrollStart=this.value; renderStaffDashboard();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold" />
-                <span class="text-slate-400 text-xs">to</span>
-                <input type="date" value="${payrollEnd}" onchange="payrollEnd=this.value; renderStaffDashboard();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold" />
-              </div>
-            </div>
+                  <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                    <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                      <h2 class="font-bold text-slate-800 text-sm flex items-center gap-1.5"><i data-lucide="hand-coins" class="w-4 h-4 text-amber-600"></i> My Cash Advance (Vale) Requests</h2>
+                      <span class="text-xs text-slate-400 font-semibold">${myWithdrawals.length} request(s)</span>
+                    </div>
+                    <div class="overflow-x-auto max-h-56 overflow-y-auto">
+                      <table class="w-full text-sm">
+                        <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-right px-4 py-2.5">Amount</th><th class="text-left px-4 py-2.5">Note</th><th class="text-center px-4 py-2.5">Status</th></tr></thead>
+                        <tbody class="divide-y divide-slate-100">
+                          ${myWithdrawals.length === 0 ? '<tr><td colspan="4" class="px-4 py-6 text-center text-slate-400 text-xs">No cash advance requests yet.</td></tr>' : myWithdrawals.map(r => {
+                            const cls = r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800';
+                            return `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(r.date)}</td><td class="px-4 py-2.5 text-right font-black text-amber-700">${formatPHP(r.amount)}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(r.note || '-')}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${cls}">${escapeHtml(r.status || 'Pending')}</span></td></tr>`;
+                          }).join('')}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
 
-            <section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-600 via-emerald-700 to-teal-900 text-white p-6 sm:p-8 shadow-xl text-center space-y-3">
-              <p class="text-xs text-emerald-100">NET PAY (${payrollStart} to ${payrollEnd})</p>
-              <div class="text-4xl sm:text-6xl font-black tracking-tight py-1">${formatPHP(p.netPay)}</div>
-              <div class="flex flex-wrap items-center justify-center gap-2.5 pt-2">
-                <button onclick="openWithdrawalRequestModal('${staff.id}')" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-amber-950 font-extrabold text-sm shadow-lg transition"><i data-lucide="hand-coins" class="w-4 h-4"></i> Request Cash Advance (Vale)</button>
-                <button onclick="openAbsentRequestModal('${staff.id}')" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/30 font-extrabold text-sm shadow-lg transition"><i data-lucide="calendar-x" class="w-4 h-4"></i> Request Absent / Leave</button>
-              </div>
-            </section>
+                  <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                    <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                      <h2 class="font-bold text-slate-800 text-sm flex items-center gap-1.5"><i data-lucide="calendar-x" class="w-4 h-4 text-rose-600"></i> My Absent / Leave Requests</h2>
+                      <span class="text-xs text-slate-400 font-semibold">${myAbsents.length} request(s)</span>
+                    </div>
+                    <div class="overflow-x-auto max-h-56 overflow-y-auto">
+                      <table class="w-full text-sm">
+                        <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Reason</th><th class="text-center px-4 py-2.5">Status</th></tr></thead>
+                        <tbody class="divide-y divide-slate-100">
+                          ${myAbsents.length === 0 ? '<tr><td colspan="3" class="px-4 py-6 text-center text-slate-400 text-xs">No absent/leave requests yet.</td></tr>' : myAbsents.map(r => {
+                            const cls = r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800';
+                            return `<tr><td class="px-4 py-2.5 whitespace-nowrap font-bold">${escapeHtml(r.date)}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(r.reason || '-')}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${cls}">${escapeHtml(r.status || 'Pending')}</span></td></tr>`;
+                          }).join('')}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
 
-            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-              <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-                <h2 class="font-bold text-slate-800 text-sm flex items-center gap-1.5"><i data-lucide="hand-coins" class="w-4 h-4 text-amber-600"></i> My Cash Advance (Vale) Requests</h2>
-                <span class="text-xs text-slate-400 font-semibold">${myWithdrawals.length} request(s)</span>
-              </div>
-              <div class="overflow-x-auto max-h-56 overflow-y-auto">
-                <table class="w-full text-sm">
-                  <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-right px-4 py-2.5">Amount</th><th class="text-left px-4 py-2.5">Note</th><th class="text-center px-4 py-2.5">Status</th></tr></thead>
-                  <tbody class="divide-y divide-slate-100">
-                    ${myWithdrawals.length === 0 ? '<tr><td colspan="4" class="px-4 py-6 text-center text-slate-400 text-xs">No cash advance requests yet.</td></tr>' : myWithdrawals.map(r => {
-                      const cls = r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800';
-                      return `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(r.date)}</td><td class="px-4 py-2.5 text-right font-black text-amber-700">${formatPHP(r.amount)}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(r.note || '-')}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${cls}">${escapeHtml(r.status || 'Pending')}</span></td></tr>`;
-                    }).join('')}
-                  </tbody>
-                </table>
-              </div>
-            </section>
+                  <section class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div class="bg-white rounded-2xl p-4 border border-slate-200"><p class="text-[11px] font-bold uppercase text-slate-400">Days Present</p><p class="text-xl font-extrabold text-slate-800 mt-1">${p.presentDays} <span class="text-xs font-normal text-slate-400">Full</span></p><p class="text-[11px] text-amber-600 font-semibold">${p.halfDays} Half Day</p></div>
+                    <div class="bg-white rounded-2xl p-4 border border-slate-200"><p class="text-[11px] font-bold uppercase text-slate-400">Gross Pay</p><p class="text-xl font-extrabold text-emerald-700 mt-1">${formatPHP(p.grossPay)}</p></div>
+                    <div class="bg-white rounded-2xl p-4 border border-slate-200"><p class="text-[11px] font-bold uppercase text-slate-400">Total Bonus</p><p class="text-xl font-extrabold text-blue-600 mt-1">+${formatPHP(p.totalBonus)}</p></div>
+                    <div class="bg-white rounded-2xl p-4 border border-slate-200"><p class="text-[11px] font-bold uppercase text-slate-400">Total Vale</p><p class="text-xl font-extrabold text-red-600 mt-1">-${formatPHP(p.totalVale)}</p></div>
+                  </section>
 
-            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-              <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-                <h2 class="font-bold text-slate-800 text-sm flex items-center gap-1.5"><i data-lucide="calendar-x" class="w-4 h-4 text-rose-600"></i> My Absent / Leave Requests</h2>
-                <span class="text-xs text-slate-400 font-semibold">${myAbsents.length} request(s)</span>
-              </div>
-              <div class="overflow-x-auto max-h-56 overflow-y-auto">
-                <table class="w-full text-sm">
-                  <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Reason</th><th class="text-center px-4 py-2.5">Status</th></tr></thead>
-                  <tbody class="divide-y divide-slate-100">
-                    ${myAbsents.length === 0 ? '<tr><td colspan="3" class="px-4 py-6 text-center text-slate-400 text-xs">No absent/leave requests yet.</td></tr>' : myAbsents.map(r => {
-                      const cls = r.status === 'Approved' ? 'bg-emerald-100 text-emerald-800' : r.status === 'Rejected' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800';
-                      return `<tr><td class="px-4 py-2.5 whitespace-nowrap font-bold">${escapeHtml(r.date)}</td><td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(r.reason || '-')}</td><td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${cls}">${escapeHtml(r.status || 'Pending')}</span></td></tr>`;
-                    }).join('')}
-                  </tbody>
-                </table>
-              </div>
-            </section>
+                  <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                    <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between"><h2 class="font-bold text-slate-800 text-sm">My Attendance &amp; Check-In Time Log</h2><span class="text-xs text-slate-400 font-semibold">${myTimeLogs.length} day(s)</span></div>
+                    <div class="overflow-x-auto max-h-56 overflow-y-auto">
+                      <table class="w-full text-sm">
+                        <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Status</th><th class="text-center px-4 py-2.5">GPS</th><th class="text-right px-4 py-2.5">Time In</th></tr></thead>
+                        <tbody class="divide-y divide-slate-100">
+                          ${myTimeLogs.length === 0 ? '<tr><td colspan="4" class="px-4 py-6 text-center text-slate-400 text-xs">No attendance logs in selected period.</td></tr>' : myTimeLogs.map(row => `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(row.date)}</td><td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${row.status === 'Present' ? 'bg-emerald-100 text-emerald-800' : row.status === 'Half Day' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700'}">${escapeHtml(row.status)}</span></td><td class="px-4 py-2.5 text-center">${renderGpsBadgeHtml(row)}</td><td class="px-4 py-2.5 text-right font-mono text-xs font-bold text-slate-700">${row.timeIn ? formatTime12Hr(row.timeIn) : '--:--'}</td></tr>`).join('')}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
 
-            <section class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div class="bg-white rounded-2xl p-4 border border-slate-200"><p class="text-[11px] font-bold uppercase text-slate-400">Days Present</p><p class="text-xl font-extrabold text-slate-800 mt-1">${p.presentDays} <span class="text-xs font-normal text-slate-400">Full</span></p><p class="text-[11px] text-amber-600 font-semibold">${p.halfDays} Half Day</p></div>
-              <div class="bg-white rounded-2xl p-4 border border-slate-200"><p class="text-[11px] font-bold uppercase text-slate-400">Gross Pay</p><p class="text-xl font-extrabold text-emerald-700 mt-1">${formatPHP(p.grossPay)}</p></div>
-              <div class="bg-white rounded-2xl p-4 border border-slate-200"><p class="text-[11px] font-bold uppercase text-slate-400">Total Bonus</p><p class="text-xl font-extrabold text-blue-600 mt-1">+${formatPHP(p.totalBonus)}</p></div>
-              <div class="bg-white rounded-2xl p-4 border border-slate-200"><p class="text-[11px] font-bold uppercase text-slate-400">Total Vale</p><p class="text-xl font-extrabold text-red-600 mt-1">-${formatPHP(p.totalVale)}</p></div>
-            </section>
-
-            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-              <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between"><h2 class="font-bold text-slate-800 text-sm">My Attendance &amp; Check-In Time Log</h2><span class="text-xs text-slate-400 font-semibold">${myTimeLogs.length} day(s)</span></div>
-              <div class="overflow-x-auto max-h-56 overflow-y-auto">
-                <table class="w-full text-sm">
-                  <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Status</th><th class="text-center px-4 py-2.5">GPS</th><th class="text-right px-4 py-2.5">Time In</th></tr></thead>
-                  <tbody class="divide-y divide-slate-100">
-                    ${myTimeLogs.length === 0 ? '<tr><td colspan="4" class="px-4 py-6 text-center text-slate-400 text-xs">No attendance logs in selected period.</td></tr>' : myTimeLogs.map(row => `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(row.date)}</td><td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${row.status === 'Present' ? 'bg-emerald-100 text-emerald-800' : row.status === 'Half Day' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-700'}">${escapeHtml(row.status)}</span></td><td class="px-4 py-2.5 text-center">${renderGpsBadgeHtml(row)}</td><td class="px-4 py-2.5 text-right font-mono text-xs font-bold text-slate-700">${row.timeIn ? formatTime12Hr(row.timeIn) : '--:--'}</td></tr>`).join('')}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
-            <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-              <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between"><h2 class="font-bold text-slate-800 text-sm">My Bonus &amp; Vale History</h2><span class="text-xs text-slate-400 font-semibold">${myHistory.length} record(s)</span></div>
-              <div class="overflow-x-auto max-h-64 overflow-y-auto">
-                <table class="w-full text-sm">
-                  <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Type</th><th class="text-right px-4 py-2.5">Amount</th><th class="text-left px-4 py-2.5">Note</th></tr></thead>
-                  <tbody class="divide-y divide-slate-100">
-                    ${myHistory.length === 0 ? '<tr><td colspan="4" class="px-4 py-6 text-center text-slate-400 text-xs">No bonus or vale records yet.</td></tr>' : myHistory.map(h => `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(h.date)}</td><td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${h.type === 'Bonus' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}">${h.type}</span></td><td class="px-4 py-2.5 text-right font-bold ${h.type === 'Bonus' ? 'text-emerald-700' : 'text-red-600'}">${h.type === 'Bonus' ? '+' : '-'}${formatPHP(h.amount)}</td><td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(h.note || '-')}</td></tr>`).join('')}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
+                  <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                    <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between"><h2 class="font-bold text-slate-800 text-sm">My Bonus &amp; Vale History</h2><span class="text-xs text-slate-400 font-semibold">${myHistory.length} record(s)</span></div>
+                    <div class="overflow-x-auto max-h-64 overflow-y-auto">
+                      <table class="w-full text-sm">
+                        <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Type</th><th class="text-right px-4 py-2.5">Amount</th><th class="text-left px-4 py-2.5">Note</th></tr></thead>
+                        <tbody class="divide-y divide-slate-100">
+                          ${myHistory.length === 0 ? '<tr><td colspan="4" class="px-4 py-6 text-center text-slate-400 text-xs">No bonus or vale records yet.</td></tr>' : myHistory.map(h => `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(h.date)}</td><td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${h.type === 'Bonus' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}">${h.type}</span></td><td class="px-4 py-2.5 text-right font-bold ${h.type === 'Bonus' ? 'text-emerald-700' : 'text-red-600'}">${h.type === 'Bonus' ? '+' : '-'}${formatPHP(h.amount)}</td><td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(h.note || '-')}</td></tr>`).join('')}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
                 ` : ''}
               </main>
               <nav class="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 px-1 py-1.5 shadow-lg">
                 <div class="max-w-3xl mx-auto flex items-center justify-around">
                   ${tabs.map(t => `
-                    <button type="button" onclick="switchStaffTab('${t.id}')" class="relative flex flex-col items-center justify-center px-3 sm:px-5 py-1.5 rounded-xl text-[10px] sm:text-xs font-bold transition ${staffActiveTab === t.id ? 'text-emerald-700 bg-emerald-50' : 'text-slate-500 hover:text-emerald-700'}">
+                    <button type="button" onclick="switchStaffTab('${t.id}')" class="relative flex flex-col items-center justify-center px-2 sm:px-4 py-1.5 rounded-xl text-[10px] sm:text-xs font-bold transition ${staffActiveTab === t.id ? 'text-emerald-700 bg-emerald-50' : 'text-slate-500 hover:text-emerald-700'}">
                       <i data-lucide="${t.icon}" class="w-4 h-4 mb-0.5"></i>
                       <span>${t.label}</span>
-                      ${t.badge > 0 ? `<span class="absolute -top-0.5 right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center">${t.badge}</span>` : ''}
+                      ${t.badge > 0 ? `<span class="absolute -top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center">${t.badge}</span>` : ''}
                     </button>
                   `).join('')}
                 </div>
@@ -4208,7 +4890,7 @@
           </div>
           <form id="wd-form" class="space-y-4">
             <div><label class="text-xs font-bold text-slate-600">Amount to Request (₱)</label><input id="wd-amount" type="number" min="1" step="0.01" required class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-base font-bold" /></div>
-            <div><label class="text-xs font-bold text-slate-600">Reason / Note</label><input id="wd-note" type="text" placeholder="e.g. Pamasahe, groceries..." class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm" /></div>
+            <div><label class="text-xs font-bold text-slate-600">Reason / Note</label><input id="wd-note" type="text" placeholder="e.g. Fare, groceries..." class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm" /></div>
             <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-sm font-bold">Submit Request</button></div>
           </form>
         </div>
@@ -4369,7 +5051,7 @@
               <div><label class="text-xs font-bold text-slate-600">Staff</label><select id="off-staff" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white font-semibold"><option value="ALL">All Staff</option>${db.staff.map(s => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('')}</select></div>
               <div><label class="text-xs font-bold text-slate-600">Off-Duty Date</label><input id="off-date" type="date" required value="${tomorrowStr()}" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold" /></div>
             </div>
-            <div><label class="text-xs font-bold text-slate-600">Notice / Reason</label><input id="off-reason" type="text" required placeholder="e.g. Walay abot nga sibuyas, rest day" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm" /></div>
+            <div><label class="text-xs font-bold text-slate-600">Notice / Reason</label><input id="off-reason" type="text" required placeholder="e.g. No shipment arrival, rest day" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm" /></div>
             <div class="flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold">Cancel</button><button type="submit" class="px-5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-sm font-bold">Send Notice</button></div>
           </form>
         </div>
@@ -4503,7 +5185,6 @@
           }
         }
       } else if (navigator.geolocation) {
-        // Optional passive pin capture when GPS is disabled in settings
         try {
           const pos = await getCurrentPositionAsync(5000);
           gpsData = {
@@ -4813,7 +5494,7 @@
               </div>
               <div>
                 <h3 class="text-lg font-extrabold text-slate-900">Reset Stock Balance</h3>
-                <p class="text-xs text-slate-500">Pilia kon paano i-reset ang imo stock.</p>
+                <p class="text-xs text-slate-500">Choose how you would like to reset your stock.</p>
               </div>
             </div>
             <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
@@ -4862,7 +5543,7 @@
         : summary.filter(s => s.item === target && (s.remainingBags !== 0 || s.remainingKg !== 0));
 
       if (targets.length === 0) {
-        showToast('Zero na daan ang napili nga item/s.', 'info');
+        showToast('Selected item(s) are already at zero.', 'info');
         closeModal();
         return;
       }
@@ -5034,7 +5715,7 @@
                   <i data-lucide="wallet" class="w-4 h-4"></i> System Cash on Hand (Vyapar Cash in Hand Basis)
                 </p>
                 <p class="text-xs text-slate-300 mt-0.5">
-                  Expected Cash para sa imo <strong>Final Cash Audit</strong>.
+                  Expected Cash for your <strong>Final Cash Audit</strong>.
                   ${vyaparSyncedAt ? `<span class="text-emerald-300">Last updated: ${escapeHtml(vyaparSyncedAt)}</span>` : 'Enter your System Cash on Hand balance manually.'}
                 </p>
               </div>
@@ -5703,7 +6384,6 @@
       `;
     }
 
-
     function renderOrderItemsListHtml(order, showPrices = true) {
       const items = Array.isArray(order?.items) ? order.items.filter(it => it && it.name) : [];
       if (items.length === 0) {
@@ -6211,7 +6891,6 @@
       );
     }
 
-
     function openManageItemsModal() {
       const items = getAllStoreItems();
       const customSet = new Set(Array.isArray(db.settings?.customItems) ? db.settings.customItems : []);
@@ -6235,7 +6914,7 @@
           <form onsubmit="addStoreItem(event)" class="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 space-y-3">
             <p class="text-xs font-extrabold uppercase tracking-wider text-emerald-800">Add New Item</p>
             <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
-              <input id="new-item-name" type="text" required placeholder="e.g. Bawang, Luya, Sibuyas..." class="sm:col-span-6 px-3 py-2 rounded-xl border border-emerald-300 bg-white text-sm font-semibold" />
+              <input id="new-item-name" type="text" required placeholder="e.g. Garlic, Ginger, Red Onion..." class="sm:col-span-6 px-3 py-2 rounded-xl border border-emerald-300 bg-white text-sm font-semibold" />
               <input id="new-item-price" type="number" step="0.01" min="0" placeholder="Default Price (₱)" class="sm:col-span-3 px-3 py-2 rounded-xl border border-emerald-300 bg-white text-sm font-bold text-right" />
               <button type="submit" class="sm:col-span-3 px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black flex items-center justify-center gap-1">
                 <i data-lucide="plus" class="w-4 h-4"></i> Add Item
