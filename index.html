@@ -2487,6 +2487,16 @@
               <button type="submit" class="w-full py-3.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl shadow-lg transition flex items-center justify-center gap-2">
                 <i data-lucide="log-in" class="w-4 h-4"></i> Sign In
               </button>
+              <div class="flex flex-col gap-2 pt-1">
+                <button id="login-refresh-btn" type="button" onclick="refreshFromLoginPortal()" class="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl border border-slate-200 transition flex items-center justify-center gap-2">
+                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-emerald-700"></i>
+                  <span>Refresh &amp; Sync Updates</span>
+                </button>
+                <div class="flex items-center justify-between px-1 text-[11px] text-slate-400">
+                  <span id="login-sync-status">${db?.settings?.lastSync ? `Last synced: ${escapeHtml(formatTimestamp12Hr(db.settings.lastSync) || new Date(db.settings.lastSync).toLocaleTimeString())}` : 'Tap refresh to get latest updates'}</span>
+                  <button type="button" onclick="window.location.reload()" class="font-bold text-emerald-700 hover:underline">Reload App</button>
+                </div>
+              </div>
               <div class="bg-slate-50 rounded-xl p-3 border border-slate-200 text-xs text-slate-500 text-center">
                 Sign in with your assigned username and password. Contact Admin if you need help resetting your account.
               </div>
@@ -2520,6 +2530,54 @@
           syncTwoWayNow(false);
         }
       });
+    }
+
+    async function refreshFromLoginPortal() {
+      const btn = document.getElementById('login-refresh-btn');
+      const statusEl = document.getElementById('login-sync-status');
+      const url = (db?.settings?.cloudSyncUrl || '').trim();
+
+      if (btn) {
+        btn.disabled = true;
+        btn.classList.add('opacity-70', 'cursor-wait');
+        const icon = btn.querySelector('svg, i');
+        if (icon) icon.classList.add('animate-spin');
+        const label = btn.querySelector('span');
+        if (label) label.textContent = 'Checking for updates...';
+      }
+
+      try {
+        if (!url) {
+          showToast('Cloud sync URL not set yet. Reloading app...', 'info');
+          setTimeout(() => window.location.reload(), 500);
+          return;
+        }
+        if (!navigator.onLine) {
+          showToast('Device is offline. Connect to the internet to pull updates.', 'warning');
+          if (statusEl) statusEl.textContent = 'Offline — could not check updates';
+          return;
+        }
+        const ok = await backgroundPullCheck(true);
+        if (ok) {
+          const tLabel = db?.settings?.lastSync ? (formatTimestamp12Hr(db.settings.lastSync) || new Date(db.settings.lastSync).toLocaleTimeString()) : 'just now';
+          if (statusEl) statusEl.textContent = `Last synced: ${tLabel}`;
+          showToast('Updated from cloud! Latest accounts & data loaded.', 'success');
+        } else {
+          showToast(lastSyncError || 'Could not fetch updates. Please try again.', 'warning');
+          if (statusEl) statusEl.textContent = 'Sync check failed — try again';
+        }
+      } catch (err) {
+        showToast('Update check failed. Please check your connection.', 'error');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.classList.remove('opacity-70', 'cursor-wait');
+          const icon = btn.querySelector('svg, i');
+          if (icon) icon.classList.remove('animate-spin');
+          const label = btn.querySelector('span');
+          if (label) label.textContent = 'Refresh & Sync Updates';
+        }
+      }
     }
 
     function logout() {
