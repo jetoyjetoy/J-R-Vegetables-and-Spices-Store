@@ -1,4 +1,4 @@
-```html
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1370,7 +1370,7 @@
         const userSigList = (arr) => (Array.isArray(arr) ? arr : []).map(x => `${x?.id || ''}:${x?.username || ''}:${x?.updatedAt || ''}:${(x?.password || '').length}`).sort().join('|');
         const remoteUsrSig = userSigList(remote.users);
         const localUsrSig = userSigList(db?.users);
-        const ordSigList = (arr) => (Array.isArray(arr) ? arr : []).map(x => `${x?.id || ''}:${x?.status || ''}:${x?.statusUpdatedAt || x?.updatedAt || ''}:${(x?.acknowledgedBy || []).length}`).sort().join('|');
+        const ordSigList = (arr) => (Array.isArray(arr) ? arr : []).map(x => `${x?.id || ''}:${x?.status || ''}:${x?.statusUpdatedAt || x?.updatedAt || ''}:${x?.amount || 0}:${x?.scheduleDate || ''}:${x?.scheduleTime || ''}:${x?.assignedStaff || ''}:${x?.wasUpdated ? 1 : 0}:${(x?.acknowledgedBy || []).length}`).sort().join('|');
         const remoteOrdSig = ordSigList(remote.orders);
         const localOrdSig = ordSigList(db?.orders);
 
@@ -2937,7 +2937,7 @@
           const assigned = String(o.assignedStaff || '').trim().toLowerCase();
           return !assigned || assigned === staffName;
         })
-        .filter(o => !(Array.isArray(o.acknowledgedBy) && o.acknowledgedBy.includes(staffId)))
+        .filter(o => !(Array.isArray(o.acknowledgedBy) && o.acknowledgedBy.map(String).includes(String(staffId))))
         .sort((a, b) => String(a.scheduleDate || '').localeCompare(String(b.scheduleDate || '')) || String(a.scheduleTime || '').localeCompare(String(b.scheduleTime || '')));
     }
 
@@ -2947,7 +2947,7 @@
       const ords = getUnreadOrdersForStaff(staffId).map(o => ({
         kind: 'order',
         item: o,
-        rank: (o.status === 'Prepare for Delivery' || o.status === 'On Delivery' || o.status === 'Pick-up is Coming') ? 0 : 1
+        rank: (o.wasUpdated || o.status === 'Prepare for Delivery' || o.status === 'On Delivery' || o.status === 'Pick-up is Coming') ? 0 : 1
       }));
       const prcs = getUnreadPriceAlertsForStaff(staffId)
         .filter(p => p.notifyPopup)
@@ -7698,10 +7698,13 @@
       if (!ord) return;
       const clean = String(staffName || '').trim();
       if (String(ord.assignedStaff || '') === clean) return;
+      const nowIso = new Date().toISOString();
       ord.assignedStaff = clean;
       ord.acknowledgedBy = [];
       ord.ackDetails = [];
-      ord.updatedAt = new Date().toISOString();
+      ord.statusUpdatedAt = nowIso;
+      ord.wasUpdated = true;
+      ord.updatedAt = nowIso;
       addLog('Orders', 'ASSIGN', `Assigned ${ord.type} order for "${ord.customerName}" to ${clean || 'All Staff'} (staff notified).`, true);
       showToast(clean ? `Assigned to ${clean} — notification sent!` : 'Set to All Staff — everyone notified!', 'success');
       renderActiveTab();
@@ -7716,10 +7719,11 @@
       const nowIso = new Date().toISOString();
       ord.status = newStatus;
       ord.statusUpdatedAt = nowIso;
-      const notifiesStaff = newStatus === 'Prepare for Delivery' || newStatus === 'On Delivery' || newStatus === 'Pick-up is Coming';
+      const notifiesStaff = newStatus !== 'Draft' && newStatus !== 'Completed' && newStatus !== 'Cancelled';
       if (notifiesStaff) {
         ord.acknowledgedBy = [];
         ord.ackDetails = [];
+        ord.wasUpdated = true;
       }
       ord.updatedAt = nowIso;
       addLog('Orders', 'STATUS', `Admin updated ${ord.type} order for "${ord.customerName}" to "${newStatus}"${notifiesStaff ? ' (staff notified)' : ''}`, true);
