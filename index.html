@@ -1370,6 +1370,9 @@
         const userSigList = (arr) => (Array.isArray(arr) ? arr : []).map(x => `${x?.id || ''}:${x?.username || ''}:${x?.updatedAt || ''}:${(x?.password || '').length}`).sort().join('|');
         const remoteUsrSig = userSigList(remote.users);
         const localUsrSig = userSigList(db?.users);
+        const ordSigList = (arr) => (Array.isArray(arr) ? arr : []).map(x => `${x?.id || ''}:${x?.status || ''}:${x?.statusUpdatedAt || x?.updatedAt || ''}:${(x?.acknowledgedBy || []).length}`).sort().join('|');
+        const remoteOrdSig = ordSigList(remote.orders);
+        const localOrdSig = ordSigList(db?.orders);
 
         const hasRemoteChanges =
           force ||
@@ -1378,7 +1381,8 @@
           (remoteTopLog && remoteTopLog !== localTopLog) ||
           (remoteSprSig !== localSprSig) ||
           (remotePrcSig !== localPrcSig) ||
-          (remoteUsrSig !== localUsrSig);
+          (remoteUsrSig !== localUsrSig) ||
+          (remoteOrdSig !== localOrdSig);
 
         if (hasRemoteChanges) {
           if (!force && pendingCloudDirty) return false;
@@ -2959,7 +2963,7 @@
       if (queue.length === 0) return;
 
       const next = queue[0];
-      const nextKey = `${next.kind}:${next.item.id}:${next.item.status || next.item.priceChangedAt || ''}`;
+      const nextKey = `${next.kind}:${next.item.id}:${next.item.status || ''}:${next.item.statusUpdatedAt || next.item.priceChangedAt || ''}`;
       const backdrop = document.getElementById('modal-backdrop');
       const isOpen = backdrop && !backdrop.classList.contains('hidden');
       if (isOpen && String(activeForcedAnnId) === String(nextKey)) return;
@@ -4096,7 +4100,7 @@
 
     function openForcedOrderModal(order, staffId, totalUnread) {
       if (forcedAnnTimer) { clearInterval(forcedAnnTimer); forcedAnnTimer = null; }
-      activeForcedAnnId = `order:${order.id}:${order.status || ''}`;
+      activeForcedAnnId = `order:${order.id}:${order.status || ''}:${order.statusUpdatedAt || ''}`;
       modalBackdropLocked = true;
       const isDel = order.type === 'Delivery';
       const isPrepareDel = isDel && order.status === 'Prepare for Delivery';
@@ -4118,7 +4122,7 @@
                 <i data-lucide="${isDel ? 'truck' : 'package-check'}" class="w-5 h-5"></i>
               </div>
               <div class="min-w-0">
-                <p class="text-[10px] font-black uppercase tracking-wider opacity-90">${isPrepareDel ? 'PREPARE ITEMS FOR DELIVERY' : ((!isDel && order.status === 'Pick-up is Coming') ? 'PICK-UP IS COMING • PLEASE PREPARE ORDER' : (isLive ? escapeHtml(order.status) : (isDel ? 'NEW DELIVERY ORDER' : 'NEW PICK-UP ORDER')))}</p>
+                <p class="text-[10px] font-black uppercase tracking-wider opacity-90">${order.wasUpdated ? 'UPDATED ORDER • ' : ''}${isPrepareDel ? 'PREPARE ITEMS FOR DELIVERY' : ((!isDel && order.status === 'Pick-up is Coming') ? 'PICK-UP IS COMING • PLEASE PREPARE ORDER' : (isLive ? escapeHtml(order.status) : (isDel ? 'NEW DELIVERY ORDER' : 'NEW PICK-UP ORDER')))}</p>
                 <h3 class="text-base sm:text-lg font-black leading-tight truncate">${escapeHtml(order.customerName)}</h3>
               </div>
             </div>
@@ -7640,18 +7644,32 @@
         const ord = db.orders.find(o => String(o.id) === String(orderId));
         if (!ord) return;
         const postedFromDraft = ord.status === 'Draft' && status !== 'Draft';
+        const hasOrderChanges =
+          ord.type !== type ||
+          ord.status !== status ||
+          String(ord.customerName || '') !== customerName ||
+          String(ord.contact || '') !== contact ||
+          String(ord.itemsSummary || '') !== itemsSummary ||
+          Number(ord.itemsSubtotal || 0) !== itemsSubtotal ||
+          Number(ord.deliveryFee || 0) !== deliveryFee ||
+          String(ord.scheduleDate || '') !== scheduleDate ||
+          String(ord.scheduleTime || '') !== scheduleTime ||
+          Number(ord.amount || 0) !== amount ||
+          String(ord.assignedStaff || '') !== assignedStaff ||
+          String(ord.notes || '') !== notes;
+        const shouldRenotify = postedFromDraft || (hasOrderChanges && status !== 'Draft');
         Object.assign(ord, {
           type, status, customerName, contact, items, itemsSummary, itemsSubtotal, deliveryFee,
           scheduleDate, scheduleTime, amount, assignedStaff, notes, updatedAt: nowIso,
-          ...(postedFromDraft ? { acknowledgedBy: [], ackDetails: [], statusUpdatedAt: nowIso } : {})
+          ...(shouldRenotify ? { acknowledgedBy: [], ackDetails: [], statusUpdatedAt: nowIso, wasUpdated: !postedFromDraft } : {})
         });
         if (postedFromDraft) {
           addLog('Orders', 'POST_DRAFT', `Posted draft ${type} order for "${customerName}" to Active (${formatPHP(amount)} • ${status})`, true);
           showToast('Draft posted to Active Orders — Staff notified!', 'success');
           if (currentUser?.role !== 'staff') ordersSubTab = 'active';
         } else {
-          addLog('Orders', 'UPDATE', `Updated ${type} order for ${customerName} (${formatPHP(amount)} • ${status})`, true);
-          showToast(status === 'Draft' ? 'Draft updated!' : 'Order updated!', 'success');
+          addLog('Orders', 'UPDATE', `Updated ${type} order for ${customerName} (${formatPHP(amount)} • ${status})${shouldRenotify ? ' — staff re-notified' : ''}`, true);
+          showToast(status === 'Draft' ? 'Draft updated!' : (shouldRenotify ? 'Order updated — Staff notified again!' : 'Order updated!'), 'success');
           if (currentUser?.role !== 'staff' && status === 'Draft') ordersSubTab = 'drafts';
         }
       } else {
