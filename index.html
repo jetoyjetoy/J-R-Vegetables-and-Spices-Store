@@ -1055,8 +1055,8 @@
       const merged = {
         ...rem,
         storeName: loc.storeName || rem.storeName,
-        staff: mergeArrayById(loc.staff, rem.staff, delSets.staff),
-        users: mergeArrayById(loc.users, rem.users, delSets.users),
+        staff: mergeArrayByIdSmart(loc.staff, rem.staff, delSets.staff),
+        users: mergeArrayByIdSmart(loc.users, rem.users, delSets.users),
         shipments: mergeArrayById(loc.shipments, rem.shipments, delSets.shipments),
         stockMovements: mergeArrayById(loc.stockMovements, rem.stockMovements, delSets.stockMovements),
         cashAudits: mergeArrayByIdSmart(loc.cashAudits, rem.cashAudits, delSets.cashAudits),
@@ -1362,12 +1362,23 @@
         const remoteUpdated = Date.parse(remoteSyncIso) || 0;
         const remoteTopLog = remote.logs?.[0]?.id || '';
         const localTopLog = db?.logs?.[0]?.id || '';
+        const sigList = (arr) => (Array.isArray(arr) ? arr : []).map(x => `${x?.id || ''}:${x?.priceChangedAt || x?.updatedAt || ''}:${(x?.acknowledgedBy || []).length}`).sort().join('|');
+        const remoteSprSig = sigList(remote.specialPriceNotices);
+        const localSprSig = sigList(db?.specialPriceNotices);
+        const remotePrcSig = sigList(remote.priceAlerts);
+        const localPrcSig = sigList(db?.priceAlerts);
+        const userSigList = (arr) => (Array.isArray(arr) ? arr : []).map(x => `${x?.id || ''}:${x?.username || ''}:${x?.updatedAt || ''}:${(x?.password || '').length}`).sort().join('|');
+        const remoteUsrSig = userSigList(remote.users);
+        const localUsrSig = userSigList(db?.users);
 
         const hasRemoteChanges =
           force ||
           (remoteUpdated > localUpdated + 500) ||
           (remoteSyncIso && remoteSyncIso !== localSyncIso && remoteUpdated >= localUpdated) ||
-          (remoteTopLog && remoteTopLog !== localTopLog);
+          (remoteTopLog && remoteTopLog !== localTopLog) ||
+          (remoteSprSig !== localSprSig) ||
+          (remotePrcSig !== localPrcSig) ||
+          (remoteUsrSig !== localUsrSig);
 
         if (hasRemoteChanges) {
           if (!force && pendingCloudDirty) return false;
@@ -1398,8 +1409,12 @@
           const isTypingStaffDaybook = activeEl && activeEl.dataset && activeEl.dataset.dbkDenom === 'sdbk';
           const isTypingSearch = activeEl && (activeEl.id === 'pa-search-input' || activeEl.id === 'staff-pa-search-input');
           if (document.getElementById('modal-backdrop')?.classList.contains('hidden') && !isTypingStaffDaybook && !isTypingSearch) {
-            if (currentUser?.role === 'staff') renderStaffDashboard();
-            else if (currentUser) renderActiveTab();
+            if (currentUser?.role === 'staff') {
+              renderStaffDashboard();
+              setTimeout(() => maybeShowForcedAnnouncementModal(currentUser.staffId), 150);
+            } else if (currentUser) {
+              renderActiveTab();
+            }
           }
           return true;
         }
@@ -2595,12 +2610,14 @@
       if (newPass.length < 4) return showToast('New password must be at least 4 characters.', 'error');
       if (newPass !== cnfPass) return showToast('New passwords do not match.', 'error');
 
+      const nowIso = new Date().toISOString();
       adminUser.username = newUsername;
       adminUser.password = newPass;
-      adminUser.updatedAt = new Date().toISOString();
+      adminUser.updatedAt = nowIso;
       if (currentUser && currentUser.id === adminUser.id) {
         currentUser.username = newUsername;
         currentUser.password = newPass;
+        currentUser.updatedAt = nowIso;
       }
 
       addLog('Security', 'ADMIN_PASSWORD_CHANGE', `Admin updated login credentials (username: ${newUsername}).`, true);
@@ -2872,8 +2889,8 @@
         .filter(p => p.notifyPopup)
         .map(p => ({ kind: 'price', item: p, rank: 1 }));
       const sprs = getUnreadSpecialPriceNoticesForStaff(staffId)
-        .map(s => ({ kind: 'specialprice', item: s, rank: 1 }));
-      return [...anns, ...offs, ...ords, ...prcs, ...sprs].sort((a, b) => a.rank - b.rank);
+        .map(s => ({ kind: 'specialprice', item: s, rank: 0 }));
+      return [...sprs, ...anns, ...offs, ...ords, ...prcs].sort((a, b) => a.rank - b.rank);
     }
 
     function maybeShowForcedAnnouncementModal(staffId) {
@@ -3295,11 +3312,21 @@
       return formatTimestamp12Hr(s.timestamp || s.updatedAt);
     }
 
+    function openFirstUnreadSpecialPrice(staffId) {
+      const list = getUnreadSpecialPriceNoticesForStaff(staffId);
+      if (list.length > 0) {
+        openForcedSpecialPriceModal(list[0], staffId, getForcedNoticeQueue(staffId).length);
+      } else {
+        switchStaffTab('prices');
+      }
+    }
+
     function getUnreadSpecialPriceNoticesForStaff(staffId) {
+      const sid = String(staffId ?? '');
       return (db.specialPriceNotices || [])
         .map(normalizeSpecialPriceNotice)
-        .filter(s => s.staffId === 'ALL' || String(s.staffId) === String(staffId))
-        .filter(s => !(Array.isArray(s.acknowledgedBy) && s.acknowledgedBy.includes(staffId)))
+        .filter(s => !s.staffId || s.staffId === 'ALL' || String(s.staffId) === sid)
+        .filter(s => !(Array.isArray(s.acknowledgedBy) && s.acknowledgedBy.map(String).includes(sid)))
         .sort((a, b) => Date.parse(b.priceChangedAt || b.updatedAt || 0) - Date.parse(a.priceChangedAt || a.updatedAt || 0));
     }
 
@@ -4880,12 +4907,23 @@
                 ${staffActiveTab === 'home' ? `
                   ${(staffOrdersBadge > 0 || staffNoticesBadge > 0 || staffPricesBadge > 0) ? `
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      ${staffPricesBadge > 0 ? `
+                      ${myUnreadSpecialPrices.length > 0 ? `
+                        <button type="button" onclick="openFirstUnreadSpecialPrice('${escapeHtml(staff.id)}')" class="p-3.5 rounded-2xl bg-purple-50 border-2 border-purple-500 hover:bg-purple-100 flex items-center justify-between gap-2 text-left transition">
+                          <div class="flex items-center gap-2.5">
+                            <div class="w-9 h-9 rounded-xl bg-purple-700 text-white flex items-center justify-center shrink-0 animate-pulse"><i data-lucide="badge-percent" class="w-4 h-4"></i></div>
+                            <div>
+                              <p class="text-xs font-black text-purple-950">${myUnreadSpecialPrices.length} Special Price Notice(s)</p>
+                              <p class="text-[11px] text-purple-800">Tap to view &amp; take down wholesale price →</p>
+                            </div>
+                          </div>
+                        </button>
+                      ` : ''}
+                      ${myUnreadPriceAlerts.length > 0 ? `
                         <button type="button" onclick="switchStaffTab('prices')" class="p-3.5 rounded-2xl bg-emerald-50 border-2 border-emerald-400 hover:bg-emerald-100 flex items-center justify-between gap-2 text-left transition">
                           <div class="flex items-center gap-2.5">
                             <div class="w-9 h-9 rounded-xl bg-emerald-700 text-white flex items-center justify-center shrink-0 animate-pulse"><i data-lucide="tags" class="w-4 h-4"></i></div>
                             <div>
-                              <p class="text-xs font-black text-emerald-950">${staffPricesBadge} Price Alert(s)</p>
+                              <p class="text-xs font-black text-emerald-950">${myUnreadPriceAlerts.length} Price Alert(s)</p>
                               <p class="text-[11px] text-emerald-800">Tap to view wholesale &amp; retail prices →</p>
                             </div>
                           </div>
@@ -7021,9 +7059,11 @@
         s.name = document.getElementById('estf-name').value.trim();
         s.rate = Number(document.getElementById('estf-rate').value || 300);
         s.username = document.getElementById('estf-user').value.trim().toLowerCase();
-        if (u) { u.name = s.name; u.username = s.username; u.password = document.getElementById('estf-pass').value; }
-        addLog('Staff', 'EDIT', `Updated staff profile & credentials for ${s.name}`);
-        saveDB(); closeModal(); showToast('Staff updated!', 'success'); renderActiveTab();
+        const nowIso = new Date().toISOString();
+        s.updatedAt = nowIso;
+        if (u) { u.name = s.name; u.username = s.username; u.password = document.getElementById('estf-pass').value; u.updatedAt = nowIso; }
+        addLog('Staff', 'EDIT', `Updated staff profile & credentials for ${s.name}`, true);
+        closeModal(); showToast('Staff updated!', 'success'); renderActiveTab();
       });
     }
 
