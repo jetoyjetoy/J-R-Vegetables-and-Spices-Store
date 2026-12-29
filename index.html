@@ -483,6 +483,7 @@
         offDutyNotices: [],
         announcements: [],
         priceAlerts: [],
+        specialPriceNotices: [],
         orders: [],
         logs: []
       };
@@ -668,6 +669,7 @@
         offDutyNotices: [],
         announcements: [],
         priceAlerts: [],
+        specialPriceNotices: [],
         orders: [],
         vyaparDaybookByDate: {},
         logs,
@@ -786,6 +788,53 @@
       };
     }
 
+    function normalizeSpecialPriceItemRow(row) {
+      const r = row && typeof row === 'object' ? row : {};
+      return {
+        item: String(r.item || '').trim(),
+        unit: r.unit || 'bag',
+        specialWholesalePrice: Number(r.specialWholesalePrice || 0),
+        regularWholesalePrice: (r.regularWholesalePrice !== undefined && r.regularWholesalePrice !== null && r.regularWholesalePrice !== '') ? Number(r.regularWholesalePrice) : null,
+        quantityNote: String(r.quantityNote || '').trim()
+      };
+    }
+
+    function normalizeSpecialPriceNotice(s) {
+      const rec = s && typeof s === 'object' ? s : {};
+      const ts = rec.timestamp || rec.updatedAt || new Date().toISOString();
+      let items = Array.isArray(rec.items) ? rec.items.map(normalizeSpecialPriceItemRow).filter(x => x.item) : [];
+      if (items.length === 0 && (rec.item || rec.specialWholesalePrice !== undefined)) {
+        items = [normalizeSpecialPriceItemRow({
+          item: rec.item || 'All Items / Order',
+          unit: rec.unit || 'bag',
+          specialWholesalePrice: rec.specialWholesalePrice,
+          regularWholesalePrice: rec.regularWholesalePrice,
+          quantityNote: rec.quantityNote
+        })];
+      }
+      const first = items[0] || { item: 'All Items / Order', unit: 'bag', specialWholesalePrice: 0, regularWholesalePrice: null, quantityNote: '' };
+      return {
+        ...rec,
+        customerName: String(rec.customerName || 'Walk-in Customer').trim(),
+        items,
+        item: first.item,
+        unit: first.unit,
+        specialWholesalePrice: first.specialWholesalePrice,
+        regularWholesalePrice: first.regularWholesalePrice,
+        quantityNote: first.quantityNote,
+        validDate: rec.validDate || todayStr(),
+        time: rec.time || '',
+        note: rec.note || '',
+        staffId: rec.staffId || 'ALL',
+        staffName: rec.staffName || 'All Staff',
+        acknowledgedBy: Array.isArray(rec.acknowledgedBy) ? rec.acknowledgedBy : [],
+        createdBy: rec.createdBy || 'Admin',
+        priceChangedAt: rec.priceChangedAt || rec.updatedAt || ts,
+        timestamp: ts,
+        updatedAt: rec.updatedAt || ts
+      };
+    }
+
     function normalizeSchema(data) {
       const base = getInitialData();
       const safeData = data && typeof data === 'object' ? data : {};
@@ -806,6 +855,7 @@
         offDutyNotices: Array.isArray(safeData.offDutyNotices) ? safeData.offDutyNotices : [],
         announcements: Array.isArray(safeData.announcements) ? safeData.announcements : [],
         priceAlerts: Array.isArray(safeData.priceAlerts) ? safeData.priceAlerts.map(normalizePriceAlert) : [],
+        specialPriceNotices: Array.isArray(safeData.specialPriceNotices) ? safeData.specialPriceNotices.map(normalizeSpecialPriceNotice) : [],
         orders: Array.isArray(safeData.orders) ? safeData.orders : [],
         vyaparDaybookByDate: (safeData.vyaparDaybookByDate && typeof safeData.vyaparDaybookByDate === 'object') ? safeData.vyaparDaybookByDate : {},
         logs: Array.isArray(safeData.logs) ? safeData.logs : [],
@@ -822,6 +872,7 @@
           offDutyNotices: normalizeTombstoneList(del.offDutyNotices),
           announcements: normalizeTombstoneList(del.announcements),
           priceAlerts: normalizeTombstoneList(del.priceAlerts),
+          specialPriceNotices: normalizeTombstoneList(del.specialPriceNotices),
           orders: normalizeTombstoneList(del.orders),
           logs: normalizeTombstoneList(del.logs)
         },
@@ -951,6 +1002,43 @@
       return Array.from(map.values());
     }
 
+    function mergeSpecialPriceNotices(localArr, remoteArr, deletedSet) {
+      const map = new Map();
+      const getChangedTs = (x) => {
+        if (!x || typeof x !== 'object') return 0;
+        const t = Date.parse(x.priceChangedAt || x.updatedAt || x.timestamp || '');
+        return Number.isNaN(t) ? 0 : t;
+      };
+      const upsert = (raw) => {
+        if (!raw || !raw.id) return;
+        const x = normalizeSpecialPriceNotice(raw);
+        const key = String(x.id);
+        const prev = map.get(key);
+        if (!prev) {
+          map.set(key, x);
+          return;
+        }
+        const prevTs = getChangedTs(prev);
+        const nextTs = getChangedTs(x);
+        if (Math.abs(nextTs - prevTs) <= 500) {
+          const ackSet = new Set([
+            ...(Array.isArray(prev.acknowledgedBy) ? prev.acknowledgedBy : []),
+            ...(Array.isArray(x.acknowledgedBy) ? x.acknowledgedBy : [])
+          ]);
+          const newer = Date.parse(x.updatedAt || '') >= Date.parse(prev.updatedAt || '') ? x : prev;
+          map.set(key, { ...newer, acknowledgedBy: Array.from(ackSet) });
+        } else if (nextTs > prevTs) {
+          map.set(key, x);
+        } else {
+          map.set(key, prev);
+        }
+      };
+      (Array.isArray(remoteArr) ? remoteArr : []).forEach(upsert);
+      (Array.isArray(localArr) ? localArr : []).forEach(upsert);
+      (deletedSet || new Set()).forEach(id => map.delete(String(id)));
+      return Array.from(map.values());
+    }
+
     function mergeClientWithRemote(localData, remoteData, preserveUrl, preserveAutoSync, lastSyncIso, remoteDeletedOverride) {
       const loc = normalizeSchema(localData);
       const rem = normalizeSchema(remoteData);
@@ -979,6 +1067,7 @@
         offDutyNotices: mergeOffDutyNotices(loc.offDutyNotices, rem.offDutyNotices, delSets.offDutyNotices),
         announcements: mergeOffDutyNotices(loc.announcements, rem.announcements, delSets.announcements),
         priceAlerts: mergePriceAlerts(loc.priceAlerts, rem.priceAlerts, delSets.priceAlerts),
+        specialPriceNotices: mergeSpecialPriceNotices(loc.specialPriceNotices, rem.specialPriceNotices, delSets.specialPriceNotices),
         orders: mergeArrayByIdSmart(loc.orders, rem.orders, delSets.orders),
         vyaparDaybookByDate: { ...(rem.vyaparDaybookByDate || {}), ...(loc.vyaparDaybookByDate || {}) },
         logs: mergeArrayById(loc.logs, rem.logs, delSets.logs).slice(0, 500),
@@ -1289,6 +1378,7 @@
           const prevStkCount = (db.stockMovements || []).length;
           const prevOrdCount = (db.orders || []).length;
           const prevPrcCount = (db.priceAlerts || []).length;
+          const prevSprCount = (db.specialPriceNotices || []).length;
 
           db = mergeClientWithRemote(db, remote, prevUrl, prevAuto, syncIso, raw?.deletedIds);
           try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); } catch (_) {}
@@ -1299,8 +1389,9 @@
           const newStkCount = (db.stockMovements || []).length;
           const newOrdCount = (db.orders || []).length;
           const newPrcCount = (db.priceAlerts || []).length;
-          if (!force && (newDbkCount !== prevDbkCount || newStkCount !== prevStkCount || newOrdCount !== prevOrdCount || newPrcCount !== prevPrcCount || remoteTopLog !== localTopLog)) {
-            showCloudConflictBanner(`Synced at ${new Date(syncIso).toLocaleTimeString()} (Daybook: ${prevDbkCount}→${newDbkCount}, Stock: ${prevStkCount}→${newStkCount}, Orders: ${prevOrdCount}→${newOrdCount}, Prices: ${prevPrcCount}→${newPrcCount}).`);
+          const newSprCount = (db.specialPriceNotices || []).length;
+          if (!force && (newDbkCount !== prevDbkCount || newStkCount !== prevStkCount || newOrdCount !== prevOrdCount || newPrcCount !== prevPrcCount || newSprCount !== prevSprCount || remoteTopLog !== localTopLog)) {
+            showCloudConflictBanner(`Synced at ${new Date(syncIso).toLocaleTimeString()} (Daybook: ${prevDbkCount}→${newDbkCount}, Stock: ${prevStkCount}→${newStkCount}, Orders: ${prevOrdCount}→${newOrdCount}, Prices: ${prevPrcCount}→${newPrcCount}, Special: ${prevSprCount}→${newSprCount}).`);
           }
 
           const activeEl = document.activeElement;
@@ -2780,7 +2871,9 @@
       const prcs = getUnreadPriceAlertsForStaff(staffId)
         .filter(p => p.notifyPopup)
         .map(p => ({ kind: 'price', item: p, rank: 1 }));
-      return [...anns, ...offs, ...ords, ...prcs].sort((a, b) => a.rank - b.rank);
+      const sprs = getUnreadSpecialPriceNoticesForStaff(staffId)
+        .map(s => ({ kind: 'specialprice', item: s, rank: 1 }));
+      return [...anns, ...offs, ...ords, ...prcs, ...sprs].sort((a, b) => a.rank - b.rank);
     }
 
     function maybeShowForcedAnnouncementModal(staffId) {
@@ -2801,6 +2894,8 @@
         openForcedOffDutyModal(next.item, staffId, queue.length);
       } else if (next.kind === 'price') {
         openForcedPriceAlertModal(next.item, staffId, queue.length);
+      } else if (next.kind === 'specialprice') {
+        openForcedSpecialPriceModal(next.item, staffId, queue.length);
       } else {
         openForcedAnnouncementModal(next.item, staffId, queue.length);
       }
@@ -3194,6 +3289,496 @@
       `, 'max-w-md');
     }
 
+    function formatSpecialPriceTime(s) {
+      if (!s) return '';
+      if (s.time && typeof s.time === 'string') return formatTime12Hr(s.time);
+      return formatTimestamp12Hr(s.timestamp || s.updatedAt);
+    }
+
+    function getUnreadSpecialPriceNoticesForStaff(staffId) {
+      return (db.specialPriceNotices || [])
+        .map(normalizeSpecialPriceNotice)
+        .filter(s => s.staffId === 'ALL' || String(s.staffId) === String(staffId))
+        .filter(s => !(Array.isArray(s.acknowledgedBy) && s.acknowledgedBy.includes(staffId)))
+        .sort((a, b) => Date.parse(b.priceChangedAt || b.updatedAt || 0) - Date.parse(a.priceChangedAt || a.updatedAt || 0));
+    }
+
+    function specialPriceItemsSignature(items) {
+      return (Array.isArray(items) ? items : [])
+        .map(it => `${String(it.item || '').trim().toLowerCase()}|${it.unit || 'bag'}|${Number(it.specialWholesalePrice || 0).toFixed(2)}|${it.quantityNote || ''}`)
+        .join(';;');
+    }
+
+    function openForcedSpecialPriceModal(noticeRaw, staffId, totalUnread) {
+      const notice = normalizeSpecialPriceNotice(noticeRaw);
+      if (forcedAnnTimer) { clearInterval(forcedAnnTimer); forcedAnnTimer = null; }
+      activeForcedAnnId = `specialprice:${notice.id}:${notice.priceChangedAt || ''}`;
+      modalBackdropLocked = true;
+      const waitSecs = 3;
+      const timeLabel = formatSpecialPriceTime(notice);
+      const items = notice.items || [];
+
+      openModal(`
+        <div class="overflow-hidden rounded-2xl">
+          <div class="px-5 py-4 bg-gradient-to-r from-purple-800 via-indigo-800 to-purple-900 text-white flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-amber-400 text-amber-950 flex items-center justify-center shrink-0 animate-pulse">
+                <i data-lucide="badge-percent" class="w-5 h-5"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[10px] font-black uppercase tracking-wider text-amber-300">ONE-TIME SPECIAL WHOLESALE PRICE${items.length > 1 ? ` (${items.length} ITEMS)` : ''}</p>
+                <h3 class="text-base sm:text-lg font-black leading-tight truncate">${escapeHtml(notice.customerName)}</h3>
+              </div>
+            </div>
+            <span class="px-2.5 py-1 rounded-full bg-white/20 text-[10px] font-black shrink-0">${totalUnread} unread</span>
+          </div>
+          <div class="p-5 sm:p-6 space-y-4">
+            <div class="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+              <span class="px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-900 font-black uppercase">One-Time Notice</span>
+              <span class="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 font-bold">Date: ${escapeHtml(notice.validDate)}${timeLabel ? ' • ' + escapeHtml(timeLabel) : ''}</span>
+            </div>
+
+            <div class="rounded-2xl bg-purple-50 border-2 border-purple-300 overflow-hidden">
+              <div class="max-h-72 overflow-y-auto divide-y divide-purple-200/80">
+                ${items.map(it => `
+                  <div class="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <p class="text-sm sm:text-base font-black text-purple-950">${escapeHtml(it.item)}</p>
+                      <div class="flex flex-wrap items-center gap-1.5 mt-0.5">
+                        <span class="px-2 py-0.5 rounded-full bg-white border border-purple-200 text-[10px] font-black text-purple-800 uppercase">Per ${escapeHtml(it.unit)}</span>
+                        ${it.quantityNote ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-950 text-[10px] font-extrabold">${escapeHtml(it.quantityNote)}</span>` : ''}
+                      </div>
+                    </div>
+                    <div class="text-right shrink-0">
+                      <p class="text-xl sm:text-2xl font-black text-purple-950 leading-tight">${formatPHP(it.specialWholesalePrice)}</p>
+                      ${it.regularWholesalePrice !== null && it.regularWholesalePrice > 0 ? `<div class="flex justify-end">${renderPriceDeltaHtml(it.specialWholesalePrice, it.regularWholesalePrice)}</div>` : ''}
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+
+            ${notice.note ? `
+              <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-950 font-semibold whitespace-pre-line">
+                <strong>Instructions:</strong> ${escapeHtml(notice.note)}
+              </div>
+            ` : ''}
+
+            <p class="text-[11px] text-slate-500 flex items-center gap-1.5">
+              <i data-lucide="pen-line" class="w-3.5 h-3.5 shrink-0"></i>
+              Please take down this customer&apos;s special wholesale prices. This pop-up appears once after you confirm.
+            </p>
+
+            <button id="forced-spr-ack-btn" type="button" disabled
+              onclick="acknowledgeSpecialPriceNotice('${escapeHtml(notice.id)}', '${escapeHtml(staffId)}', true)"
+              class="w-full py-3.5 rounded-xl font-black text-sm shadow-md transition-all opacity-60 cursor-not-allowed bg-slate-300 text-slate-700 flex items-center justify-center gap-2">
+              <i data-lucide="clock" class="w-4 h-4"></i>
+              <span>Please read (${waitSecs}s)...</span>
+            </button>
+          </div>
+        </div>
+      `, 'max-w-lg');
+
+      playAnnouncementChime();
+
+      let remain = waitSecs;
+      forcedAnnTimer = setInterval(() => {
+        remain -= 1;
+        const btn = document.getElementById('forced-spr-ack-btn');
+        if (!btn) {
+          clearInterval(forcedAnnTimer);
+          forcedAnnTimer = null;
+          return;
+        }
+        if (remain <= 0) {
+          clearInterval(forcedAnnTimer);
+          forcedAnnTimer = null;
+          btn.disabled = false;
+          btn.className = 'w-full py-3.5 rounded-xl font-black text-sm shadow-md transition-all bg-purple-700 hover:bg-purple-800 text-white flex items-center justify-center gap-2';
+          btn.innerHTML = '<i data-lucide="check-circle-2" class="w-4 h-4"></i><span>Noted / Mark as Seen</span>';
+          if (window.lucide) lucide.createIcons();
+        } else {
+          btn.innerHTML = `<i data-lucide="clock" class="w-4 h-4"></i><span>Please read (${remain}s)...</span>`;
+          if (window.lucide) lucide.createIcons();
+        }
+      }, 1000);
+    }
+
+    function acknowledgeSpecialPriceNotice(noticeId, staffId, fromForcedModal = false) {
+      const idx = (db.specialPriceNotices || []).findIndex(s => String(s.id) === String(noticeId));
+      if (idx === -1) return;
+      const s = normalizeSpecialPriceNotice(db.specialPriceNotices[idx]);
+      const ack = new Set(Array.isArray(s.acknowledgedBy) ? s.acknowledgedBy : []);
+      if (!ack.has(staffId)) {
+        ack.add(staffId);
+        s.acknowledgedBy = Array.from(ack);
+        s.updatedAt = new Date().toISOString();
+        db.specialPriceNotices[idx] = s;
+        addLog('Price Alerts', 'SPECIAL_SEEN', `${currentUser?.name || staffId} noted special wholesale price(s) for "${s.customerName}" (${s.items.length} item${s.items.length === 1 ? '' : 's'})`, true);
+        showToast(`Special prices for ${s.customerName} noted!`, 'success');
+      }
+      if (fromForcedModal) {
+        closeModal(true);
+      }
+      renderStaffDashboard();
+    }
+
+    function buildSpecialPriceRowHtml(row = {}) {
+      const unitVal = row.unit || 'bag';
+      const specVal = (row.specialWholesalePrice !== undefined && row.specialWholesalePrice !== null && row.specialWholesalePrice !== '' && Number(row.specialWholesalePrice) >= 0) ? row.specialWholesalePrice : '';
+      const regVal = (row.regularWholesalePrice !== undefined && row.regularWholesalePrice !== null && row.regularWholesalePrice !== '' && Number(row.regularWholesalePrice) > 0) ? row.regularWholesalePrice : '';
+      return `
+        <div class="spr-item-row grid grid-cols-12 gap-2 items-end p-2.5 rounded-xl bg-purple-50/70 border border-purple-200">
+          <div class="col-span-12 sm:col-span-4">
+            <label class="text-[10px] font-bold uppercase text-purple-900">Item / Product</label>
+            <input type="text" list="spr-item-presets" data-spr-field="item" value="${escapeHtml(row.item || '')}" placeholder="e.g. Luzon De Uno"
+              class="w-full mt-0.5 px-2.5 py-2 rounded-lg border border-purple-200 bg-white text-xs font-bold outline-none focus:border-purple-600" />
+          </div>
+          <div class="col-span-4 sm:col-span-2">
+            <label class="text-[10px] font-bold uppercase text-purple-900">Unit</label>
+            <select data-spr-field="unit" class="w-full mt-0.5 px-2 py-2 rounded-lg border border-purple-200 bg-white text-xs font-semibold">
+              ${['bag', 'kg', 'sack', 'pcs', 'box'].map(u => `<option value="${u}" ${unitVal === u ? 'selected' : ''}>${u}</option>`).join('')}
+            </select>
+          </div>
+          <div class="col-span-8 sm:col-span-2">
+            <label class="text-[10px] font-black uppercase text-purple-800">Special ₱</label>
+            <input type="number" step="0.01" min="0" data-spr-field="specialWholesalePrice" value="${escapeHtml(specVal)}" placeholder="0.00"
+              class="w-full mt-0.5 px-2.5 py-2 rounded-lg border border-purple-300 bg-white text-xs font-black text-purple-950 outline-none focus:border-purple-600" />
+          </div>
+          <div class="col-span-5 sm:col-span-2">
+            <label class="text-[10px] font-bold uppercase text-slate-500">Regular ₱</label>
+            <input type="number" step="0.01" min="0" data-spr-field="regularWholesalePrice" value="${escapeHtml(regVal)}" placeholder="Opt."
+              class="w-full mt-0.5 px-2 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 outline-none focus:border-purple-600" />
+          </div>
+          <div class="col-span-5 sm:col-span-1">
+            <label class="text-[10px] font-bold uppercase text-slate-500">Qty</label>
+            <input type="text" data-spr-field="quantityNote" value="${escapeHtml(row.quantityNote || '')}" placeholder="Opt."
+              class="w-full mt-0.5 px-2 py-2 rounded-lg border border-slate-200 bg-white text-xs outline-none focus:border-purple-600" />
+          </div>
+          <div class="col-span-2 sm:col-span-1 flex justify-end">
+            <button type="button" onclick="removeSpecialPriceRow(this)" title="Remove Row"
+              class="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition">
+              <i data-lucide="trash-2" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    function addSpecialPriceRow(row = {}) {
+      const container = document.getElementById('spr-items-container');
+      if (!container) return;
+      container.insertAdjacentHTML('beforeend', buildSpecialPriceRowHtml(row));
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function removeSpecialPriceRow(btn) {
+      const container = document.getElementById('spr-items-container');
+      if (!container) return;
+      const rows = container.querySelectorAll('.spr-item-row');
+      if (rows.length <= 1) {
+        const inputs = rows[0].querySelectorAll('input');
+        inputs.forEach(inp => { inp.value = ''; });
+        return;
+      }
+      const row = btn.closest('.spr-item-row');
+      if (row) row.remove();
+    }
+
+    function addAllStoreItemsToSpecialPrice() {
+      const container = document.getElementById('spr-items-container');
+      if (!container) return;
+      const existingNames = new Set(
+        Array.from(container.querySelectorAll('.spr-item-row [data-spr-field="item"]'))
+          .map(inp => inp.value.trim().toLowerCase())
+          .filter(Boolean)
+      );
+      // Remove empty starter rows if adding store items into a blank form
+      Array.from(container.querySelectorAll('.spr-item-row')).forEach(r => {
+        const name = r.querySelector('[data-spr-field="item"]')?.value.trim();
+        const price = r.querySelector('[data-spr-field="specialWholesalePrice"]')?.value.trim();
+        if (!name && !price) r.remove();
+      });
+
+      const storeItems = getAllStoreItems();
+      const priceAlertMap = new Map(
+        (db.priceAlerts || []).map(p => [String(p.item || '').trim().toLowerCase(), normalizePriceAlert(p)])
+      );
+      let added = 0;
+      storeItems.forEach(name => {
+        if (existingNames.has(name.toLowerCase())) return;
+        const pa = priceAlertMap.get(name.toLowerCase());
+        addSpecialPriceRow({
+          item: name,
+          unit: pa?.unit || 'bag',
+          specialWholesalePrice: '',
+          regularWholesalePrice: pa && pa.wholesalePrice > 0 ? pa.wholesalePrice : '',
+          quantityNote: ''
+        });
+        added += 1;
+      });
+      if (added === 0) showToast('All store items are already in the list.', 'info');
+      else showToast(`Added ${added} store item(s). Enter special prices for the ones you want to include.`, 'success');
+    }
+
+    function openSpecialPriceModal(editId = null) {
+      const existing = editId ? (db.specialPriceNotices || []).find(x => String(x.id) === String(editId)) : null;
+      const rec = existing ? normalizeSpecialPriceNotice(existing) : null;
+      const storeItems = getAllStoreItems();
+      const datalistOpts = storeItems.map(it => `<option value="${escapeHtml(it)}"></option>`).join('');
+      const staffOpts = (db.staff || []).map(st => `<option value="${escapeHtml(st.id)}" ${rec && String(rec.staffId) === String(st.id) ? 'selected' : ''}>${escapeHtml(st.name)}</option>`).join('');
+      const initialRows = (rec && rec.items && rec.items.length > 0)
+        ? rec.items
+        : [{ item: '', unit: 'bag', specialWholesalePrice: '', regularWholesalePrice: '', quantityNote: '' }];
+
+      openModal(`
+        <div class="p-5 sm:p-6 space-y-4">
+          <div class="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+            <div class="flex items-center gap-2.5">
+              <div class="w-10 h-10 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center shrink-0">
+                <i data-lucide="badge-percent" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h3 class="text-lg font-extrabold text-slate-900">${rec ? 'Edit Special Price Notice' : 'One-Time Customer Special Prices'}</h3>
+                <p class="text-xs text-slate-500">Add one or multiple items for this customer. Sends as ONE pop-up to staff.</p>
+              </div>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <form id="spr-form" class="space-y-4">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="sm:col-span-2">
+                <label class="text-xs font-bold text-slate-600">Customer Name</label>
+                <input id="spr-customer" type="text" required value="${escapeHtml(rec?.customerName || '')}" placeholder="e.g. Mang Juan / Marbel Stall"
+                  class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-bold outline-none focus:border-purple-600" />
+              </div>
+              <div>
+                <label class="text-xs font-bold text-slate-600">Notify Staff</label>
+                <select id="spr-staff" class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white font-semibold">
+                  <option value="ALL" ${(!rec || rec.staffId === 'ALL') ? 'selected' : ''}>All Staff</option>
+                  ${staffOpts}
+                </select>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <label class="text-xs font-black uppercase tracking-wider text-purple-900">Items &amp; Special Wholesale Prices</label>
+                <div class="flex flex-wrap gap-1.5">
+                  <button type="button" onclick="addAllStoreItemsToSpecialPrice()" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold inline-flex items-center gap-1">
+                    <i data-lucide="list-plus" class="w-3.5 h-3.5 text-purple-700"></i> Load Store Items
+                  </button>
+                  <button type="button" onclick="addSpecialPriceRow()" class="px-2.5 py-1 rounded-lg bg-purple-100 hover:bg-purple-200 text-purple-900 text-[11px] font-bold inline-flex items-center gap-1">
+                    <i data-lucide="plus" class="w-3.5 h-3.5"></i> Add Item
+                  </button>
+                </div>
+              </div>
+              <datalist id="spr-item-presets">${datalistOpts}</datalist>
+              <div id="spr-items-container" class="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                ${initialRows.map(buildSpecialPriceRowHtml).join('')}
+              </div>
+              <p class="text-[11px] text-slate-400">Blank rows or items with no Special ₱ entered will be skipped automatically.</p>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label class="text-xs font-bold text-slate-600">Date</label>
+                <input id="spr-date" type="date" required value="${escapeHtml(rec?.validDate || todayStr())}"
+                  class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold outline-none focus:border-purple-600" />
+              </div>
+              <div class="sm:col-span-2">
+                <label class="text-xs font-bold text-slate-600">Instructions / Note (Optional)</label>
+                <input id="spr-note" type="text" value="${escapeHtml(rec?.note || '')}" placeholder="e.g. Cash only, one-time deal for today's pickup..."
+                  class="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-purple-600" />
+              </div>
+            </div>
+
+            ${rec ? `
+              <label class="flex items-center gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 cursor-pointer">
+                <input id="spr-renotify" type="checkbox" class="w-4 h-4 accent-purple-700" />
+                <span class="text-xs font-bold text-amber-950">Pop up again for all targeted staff (resets Seen status)</span>
+              </label>
+            ` : ''}
+
+            <div class="flex justify-end gap-2 pt-1">
+              <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold hover:bg-slate-50">Cancel</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-sm font-bold flex items-center gap-1.5">
+                <i data-lucide="send" class="w-4 h-4"></i> ${rec ? 'Save Changes' : 'Send One-Time Notice'}
+              </button>
+            </div>
+          </form>
+        </div>
+      `, 'max-w-3xl');
+
+      document.getElementById('spr-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        saveSpecialPriceNotice(editId);
+      });
+    }
+
+    function saveSpecialPriceNotice(editId = null) {
+      const customerName = document.getElementById('spr-customer').value.trim();
+      const staffId = document.getElementById('spr-staff').value;
+      const validDate = document.getElementById('spr-date').value || todayStr();
+      const note = document.getElementById('spr-note').value.trim();
+      const renotify = Boolean(document.getElementById('spr-renotify')?.checked);
+      const stf = staffId === 'ALL' ? null : (db.staff || []).find(s => String(s.id) === String(staffId));
+      const staffName = staffId === 'ALL' ? 'All Staff' : (stf?.name || 'Staff');
+      const nowIso = new Date().toISOString();
+
+      const rowEls = Array.from(document.querySelectorAll('#spr-items-container .spr-item-row'));
+      const items = rowEls.map(r => {
+        const item = r.querySelector('[data-spr-field="item"]')?.value.trim() || '';
+        const unit = r.querySelector('[data-spr-field="unit"]')?.value || 'bag';
+        const specRaw = r.querySelector('[data-spr-field="specialWholesalePrice"]')?.value.trim() || '';
+        const regRaw = r.querySelector('[data-spr-field="regularWholesalePrice"]')?.value.trim() || '';
+        const quantityNote = r.querySelector('[data-spr-field="quantityNote"]')?.value.trim() || '';
+        if (!item || specRaw === '') return null;
+        return normalizeSpecialPriceItemRow({
+          item,
+          unit,
+          specialWholesalePrice: Number(specRaw),
+          regularWholesalePrice: regRaw !== '' ? Number(regRaw) : null,
+          quantityNote
+        });
+      }).filter(Boolean);
+
+      if (!customerName) return;
+      if (items.length === 0) {
+        showToast('Please enter at least one item with a Special Wholesale Price.', 'warning');
+        return;
+      }
+
+      if (!Array.isArray(db.specialPriceNotices)) db.specialPriceNotices = [];
+      const first = items[0];
+
+      if (editId) {
+        const idx = db.specialPriceNotices.findIndex(x => String(x.id) === String(editId));
+        if (idx !== -1) {
+          const prev = normalizeSpecialPriceNotice(db.specialPriceNotices[idx]);
+          const changed = specialPriceItemsSignature(prev.items) !== specialPriceItemsSignature(items)
+            || prev.customerName !== customerName
+            || prev.staffId !== staffId;
+          const shouldReset = renotify || changed;
+          db.specialPriceNotices[idx] = {
+            ...prev,
+            customerName,
+            staffId,
+            staffName,
+            items,
+            item: first.item,
+            unit: first.unit,
+            specialWholesalePrice: first.specialWholesalePrice,
+            regularWholesalePrice: first.regularWholesalePrice,
+            quantityNote: first.quantityNote,
+            validDate,
+            note,
+            acknowledgedBy: shouldReset ? [] : prev.acknowledgedBy,
+            priceChangedAt: shouldReset ? nowIso : prev.priceChangedAt,
+            updatedAt: nowIso
+          };
+          addLog('Price Alerts', 'SPECIAL_EDIT', `Updated special price(s) for "${customerName}" (${items.length} item${items.length === 1 ? '' : 's'})${shouldReset ? ' — re-notified' : ''}`, true);
+          showToast('Special price notice updated!', 'success');
+        }
+      } else {
+        db.specialPriceNotices.unshift({
+          id: uid('SPR'),
+          customerName,
+          staffId,
+          staffName,
+          items,
+          item: first.item,
+          unit: first.unit,
+          specialWholesalePrice: first.specialWholesalePrice,
+          regularWholesalePrice: first.regularWholesalePrice,
+          quantityNote: first.quantityNote,
+          validDate,
+          time: currentTime24Str(),
+          note,
+          acknowledgedBy: [],
+          createdBy: currentUser?.name || 'Admin',
+          priceChangedAt: nowIso,
+          timestamp: nowIso,
+          updatedAt: nowIso
+        });
+        addLog('Price Alerts', 'SPECIAL_ADD', `Posted one-time special price for "${customerName}" (${items.length} item${items.length === 1 ? '' : 's'}) to ${staffName}`, true);
+        showToast(`Sent ${items.length} special price(s) for ${customerName}!`, 'success');
+      }
+
+      closeModal();
+      renderApp();
+    }
+
+    function notifySpecialPriceAgain(id) {
+      const idx = (db.specialPriceNotices || []).findIndex(x => String(x.id) === String(id));
+      if (idx === -1) return;
+      const nowIso = new Date().toISOString();
+      const s = normalizeSpecialPriceNotice(db.specialPriceNotices[idx]);
+      db.specialPriceNotices[idx] = {
+        ...s,
+        acknowledgedBy: [],
+        priceChangedAt: nowIso,
+        updatedAt: nowIso
+      };
+      addLog('Price Alerts', 'SPECIAL_RENOTIFY', `Re-sent special price pop-up for "${s.customerName}" (${s.items.length} item${s.items.length === 1 ? '' : 's'})`, true);
+      showToast(`Pop-up reset! Staff will see ${s.customerName}'s special prices again.`, 'success');
+      renderActiveTab();
+    }
+
+    function viewSpecialPriceSeenModal(id) {
+      const raw = (db.specialPriceNotices || []).find(x => String(x.id) === String(id));
+      if (!raw) return;
+      const s = normalizeSpecialPriceNotice(raw);
+      const targetStaff = (db.staff || []).filter(st => st.active !== false && (s.staffId === 'ALL' || String(st.id) === String(s.staffId)));
+      const rows = targetStaff.map(st => {
+        const seen = s.acknowledgedBy.includes(st.id);
+        return `
+          <div class="flex items-center justify-between px-3 py-2 rounded-xl border ${seen ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'}">
+            <span class="font-bold text-sm text-slate-900">${escapeHtml(st.name)}</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${seen ? 'bg-emerald-200 text-emerald-900' : 'bg-amber-200 text-amber-900'}">${seen ? 'Noted' : 'Pending'}</span>
+          </div>
+        `;
+      }).join('') || '<p class="text-xs text-slate-400">No targeted active staff.</p>';
+
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+            <div>
+              <h3 class="text-lg font-extrabold text-slate-900">${escapeHtml(s.customerName)} — Seen Status</h3>
+              <p class="text-xs text-slate-500">${s.items.length} item(s) • ${escapeHtml(s.validDate)}${formatSpecialPriceTime(s) ? ' • ' + escapeHtml(formatSpecialPriceTime(s)) : ''}</p>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
+          <div class="rounded-xl bg-purple-50 border border-purple-200 p-3 space-y-1 max-h-36 overflow-y-auto text-xs">
+            ${s.items.map(it => `<div class="flex justify-between gap-2"><span class="font-bold text-purple-950">${escapeHtml(it.item)} (${escapeHtml(it.unit)})</span><span class="font-black text-purple-900">${formatPHP(it.specialWholesalePrice)}</span></div>`).join('')}
+          </div>
+          <div class="space-y-2">${rows}</div>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeModal(); notifySpecialPriceAgain('${escapeHtml(s.id)}');" class="px-4 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold inline-flex items-center gap-1.5">
+              <i data-lucide="bell-ring" class="w-3.5 h-3.5"></i> Notify Again
+            </button>
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold hover:bg-slate-50">Close</button>
+          </div>
+        </div>
+      `, 'max-w-md');
+    }
+
+    function deleteSpecialPriceNotice(id) {
+      const raw = (db.specialPriceNotices || []).find(x => String(x.id) === String(id));
+      const label = raw ? `${raw.customerName} (${(raw.items || []).length || 1} item(s))` : id;
+      openConfirmModal(
+        'Delete Special Price Notice?',
+        `Remove the one-time special wholesale prices for "${label}" from Admin and Staff portals?`,
+        () => {
+          recordDeletedId('specialPriceNotices', id);
+          db.specialPriceNotices = (db.specialPriceNotices || []).filter(x => String(x.id) !== String(id));
+          addLog('Price Alerts', 'SPECIAL_DELETE', `Deleted special price notice "${label}"`, true);
+          showToast('Special price notice deleted.', 'info');
+          renderActiveTab();
+        }
+      );
+    }
+
     function renderPriceAlertsTab(container) {
       const today = todayStr();
       const all = (db.priceAlerts || [])
@@ -3228,6 +3813,9 @@
             <div class="flex flex-wrap gap-2">
               <button onclick="importStoreItemsToPriceAlerts()" class="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
                 <i data-lucide="download" class="w-4 h-4 text-emerald-700"></i> Import Store Items
+              </button>
+              <button onclick="openSpecialPriceModal()" class="px-4 py-2.5 bg-purple-700 hover:bg-purple-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                <i data-lucide="badge-percent" class="w-4 h-4"></i> Customer Special Price
               </button>
               <button onclick="openPriceAlertModal()" class="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
                 <i data-lucide="plus" class="w-4 h-4"></i> Add Price Alert
@@ -3319,6 +3907,102 @@
               </table>
             </div>
           </div>
+
+          ${(() => {
+            const specialAll = (db.specialPriceNotices || [])
+              .map(normalizeSpecialPriceNotice)
+              .sort((a, b) => Date.parse(b.priceChangedAt || b.updatedAt || 0) - Date.parse(a.priceChangedAt || a.updatedAt || 0));
+            const sprPending = specialAll.filter(s => {
+              const tIds = (db.staff || []).filter(st => st.active !== false && (s.staffId === 'ALL' || String(st.id) === String(s.staffId))).map(st => st.id);
+              return tIds.some(id => !s.acknowledgedBy.includes(id));
+            }).length;
+            return `
+              <div class="bg-white rounded-2xl border-2 border-purple-200 shadow-sm overflow-hidden">
+                <div class="px-5 py-3.5 bg-gradient-to-r from-purple-900 to-indigo-900 text-white flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 class="font-extrabold text-sm flex items-center gap-2">
+                      <i data-lucide="badge-percent" class="w-4 h-4 text-amber-300"></i> One-Time Customer Special Prices (${specialAll.length})
+                      ${sprPending > 0 ? `<span class="px-2 py-0.5 rounded-full bg-amber-400 text-amber-950 text-[10px] font-black">${sprPending} Unseen</span>` : ''}
+                    </h3>
+                    <p class="text-[11px] text-purple-200 mt-0.5">Pops up once on the Staff Portal so staff can note the customer&apos;s wholesale price.</p>
+                  </div>
+                  <button type="button" onclick="openSpecialPriceModal()" class="px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-amber-950 text-xs font-black inline-flex items-center gap-1.5">
+                    <i data-lucide="plus" class="w-3.5 h-3.5"></i> New Special Price
+                  </button>
+                </div>
+                <div class="overflow-x-auto">
+                  <table class="w-full text-sm">
+                    <thead class="bg-purple-50 text-xs uppercase text-purple-900 border-b border-purple-100">
+                      <tr>
+                        <th class="text-left px-4 py-3">Customer / Date</th>
+                        <th class="text-left px-3 py-3" colspan="2">Items &amp; Special Wholesale Prices</th>
+                        <th class="text-center px-3 py-3">Target</th>
+                        <th class="text-center px-3 py-3">Staff Seen</th>
+                        <th class="text-right px-4 py-3">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                      ${specialAll.length === 0 ? `
+                        <tr>
+                          <td colspan="6" class="px-4 py-8 text-center text-slate-400 text-xs">
+                            No one-time customer special prices yet. Click <strong>Customer Special Price</strong> to notify staff.
+                          </td>
+                        </tr>
+                      ` : specialAll.map(s => {
+                        const targetIds = (db.staff || []).filter(st => st.active !== false && (s.staffId === 'ALL' || String(st.id) === String(s.staffId))).map(st => st.id);
+                        const seenCount = targetIds.filter(id => s.acknowledgedBy.includes(id)).length;
+                        const allSeen = targetIds.length > 0 && seenCount === targetIds.length;
+                        const tLabel = formatSpecialPriceTime(s);
+                        const itList = s.items || [];
+                        return `
+                          <tr>
+                            <td class="px-4 py-3 min-w-[220px] align-top">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[9px] font-black uppercase">One-Time</span>
+                                <span class="font-black text-slate-900">${escapeHtml(s.customerName)}</span>
+                                <span class="px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[9px] font-bold">${itList.length} item${itList.length === 1 ? '' : 's'}</span>
+                              </div>
+                              <div class="text-[11px] text-slate-500 mt-1">
+                                ${escapeHtml(s.validDate)}${tLabel ? ` • ${escapeHtml(tLabel)}` : ''}${s.note ? ` • ${escapeHtml(s.note)}` : ''}
+                              </div>
+                            </td>
+                            <td class="px-3 py-3 align-top text-xs" colspan="2">
+                              <div class="space-y-1">
+                                ${itList.map(it => `
+                                  <div class="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-purple-50/70 border border-purple-100">
+                                    <div class="min-w-0">
+                                      <span class="font-bold text-purple-950">${escapeHtml(it.item)}</span>
+                                      <span class="text-[10px] text-slate-500 uppercase ml-1">/${escapeHtml(it.unit)}</span>
+                                      ${it.quantityNote ? `<span class="text-[10px] font-bold text-amber-800 ml-1">(${escapeHtml(it.quantityNote)})</span>` : ''}
+                                    </div>
+                                    <div class="text-right shrink-0">
+                                      <span class="font-black text-purple-900">${formatPHP(it.specialWholesalePrice)}</span>
+                                      ${it.regularWholesalePrice !== null && it.regularWholesalePrice > 0 ? `<span class="text-[10px] line-through text-slate-400 ml-1">${formatPHP(it.regularWholesalePrice)}</span>` : ''}
+                                    </div>
+                                  </div>
+                                `).join('')}
+                              </div>
+                            </td>
+                            <td class="px-3 py-3 text-center text-xs font-bold text-slate-600">${escapeHtml(s.staffName || 'All Staff')}</td>
+                            <td class="px-3 py-3 text-center whitespace-nowrap">
+                              <button type="button" onclick="viewSpecialPriceSeenModal('${escapeHtml(s.id)}')" class="px-2.5 py-1 rounded-full text-[11px] font-bold transition ${allSeen ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200' : 'bg-amber-100 text-amber-800 hover:bg-amber-200'}">
+                                ${seenCount}/${targetIds.length} Seen
+                              </button>
+                            </td>
+                            <td class="px-4 py-3 text-right whitespace-nowrap">
+                              <button type="button" onclick="notifySpecialPriceAgain('${escapeHtml(s.id)}')" title="Notify Staff Again" class="p-1.5 text-slate-500 hover:text-amber-600"><i data-lucide="bell-ring" class="w-4 h-4"></i></button>
+                              <button type="button" onclick="openSpecialPriceModal('${escapeHtml(s.id)}')" title="Edit Special Price" class="p-1.5 text-slate-500 hover:text-purple-700"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                              <button type="button" onclick="deleteSpecialPriceNotice('${escapeHtml(s.id)}')" title="Delete" class="p-1.5 text-slate-500 hover:text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                            </td>
+                          </tr>
+                        `;
+                      }).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            `;
+          })()}
         </div>
       `;
     }
@@ -4113,6 +4797,11 @@
         .map(normalizePriceAlert)
         .sort((a, b) => Date.parse(b.priceChangedAt || b.updatedAt || 0) - Date.parse(a.priceChangedAt || a.updatedAt || 0));
       const myUnreadPriceAlerts = allPriceAlerts.filter(pr => !(Array.isArray(pr.acknowledgedBy) && pr.acknowledgedBy.includes(staff.id)));
+      const mySpecialPriceNotices = (db.specialPriceNotices || [])
+        .map(normalizeSpecialPriceNotice)
+        .filter(s => s.staffId === 'ALL' || String(s.staffId) === String(staff.id))
+        .sort((a, b) => Date.parse(b.priceChangedAt || b.updatedAt || 0) - Date.parse(a.priceChangedAt || a.updatedAt || 0));
+      const myUnreadSpecialPrices = mySpecialPriceNotices.filter(s => !(Array.isArray(s.acknowledgedBy) && s.acknowledgedBy.includes(staff.id)));
       const myDaybook = (db.daybookEntries || []).map(normalizeDaybookEntry).filter(d => d.staffId === staff.id).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0));
       const unreadDaybookReviews = myDaybook.filter(d => (d.status === 'Approved' || d.status === 'Rejected') && !d.seenByStaff);
 
@@ -4177,7 +4866,7 @@
             const staffNoticesBadge = staffUnreadAnns + staffUnreadOffs;
             const staffPayrollBadge = unreadWithdrawals.length + unreadAbsents.length;
             const staffDaybookBadge = unreadDaybookReviews.length;
-            const staffPricesBadge = myUnreadPriceAlerts.length;
+            const staffPricesBadge = myUnreadPriceAlerts.length + myUnreadSpecialPrices.length;
             const tabs = [
               { id: 'home', label: 'Home', icon: 'home', badge: 0 },
               { id: 'orders', label: 'Orders', icon: 'truck', badge: staffOrdersBadge },
@@ -4355,6 +5044,52 @@
                             <span class="px-3 py-1 rounded-full bg-white/15 text-emerald-100 text-xs font-bold inline-flex items-center gap-1"><i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i> All Up to Date</span>
                           `}
                         </div>
+
+                        ${mySpecialPriceNotices.length > 0 ? `
+                          <div class="space-y-3">
+                            <div class="flex items-center justify-between px-1">
+                              <h3 class="text-xs font-black uppercase tracking-wider text-purple-900 flex items-center gap-1.5">
+                                <i data-lucide="badge-percent" class="w-4 h-4 text-purple-700"></i> One-Time Customer Special Prices (${mySpecialPriceNotices.length})
+                              </h3>
+                              ${myUnreadSpecialPrices.length > 0 ? `<span class="px-2 py-0.5 rounded-full bg-purple-700 text-white text-[10px] font-black uppercase animate-pulse">${myUnreadSpecialPrices.length} New</span>` : ''}
+                            </div>
+                            ${mySpecialPriceNotices.map(sp => {
+                              const isAck = Array.isArray(sp.acknowledgedBy) && sp.acknowledgedBy.includes(staff.id);
+                              const tLabel = formatSpecialPriceTime(sp);
+                              return `
+                                <div class="bg-white rounded-2xl border-2 ${isAck ? 'border-purple-200' : 'border-purple-500 ring-2 ring-purple-100'} p-4 shadow-sm space-y-2.5">
+                                  <div class="flex flex-wrap items-start justify-between gap-2">
+                                    <div class="min-w-0 space-y-0.5">
+                                      <div class="flex flex-wrap items-center gap-1.5">
+                                        <span class="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 text-[9px] font-black uppercase">One-Time</span>
+                                        <span class="font-black text-slate-900 text-base">${escapeHtml(sp.customerName)}</span>
+                                        ${!isAck ? '<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black uppercase animate-pulse">TAKE NOTE</span>' : ''}
+                                      </div>
+                                      <p class="text-[11px] text-slate-500">${(sp.items || []).length} item${(sp.items || []).length === 1 ? '' : 's'} • ${escapeHtml(sp.validDate)}${tLabel ? ` • ${escapeHtml(tLabel)}` : ''}${sp.note ? ` • ${escapeHtml(sp.note)}` : ''}</p>
+                                    </div>
+                                    ${isAck
+                                      ? '<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-800 text-[11px] font-bold shrink-0"><i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i> Noted</span>'
+                                      : `<button type="button" onclick="acknowledgeSpecialPriceNotice('${escapeHtml(sp.id)}', '${escapeHtml(staff.id)}', false)" class="px-3.5 py-1.5 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-black inline-flex items-center gap-1.5 shadow-sm shrink-0"><i data-lucide="check" class="w-3.5 h-3.5"></i> Mark as Seen</button>`}
+                                  </div>
+                                  <div class="rounded-2xl bg-purple-50 border border-purple-200 divide-y divide-purple-200/80 overflow-hidden">
+                                    ${(sp.items || []).map(it => `
+                                      <div class="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                                        <div>
+                                          <p class="text-sm font-black text-purple-950">${escapeHtml(it.item)}</p>
+                                          <p class="text-[10px] font-bold text-purple-700 uppercase">Per ${escapeHtml(it.unit)}${it.quantityNote ? ` • <span class="text-amber-800 normal-case">${escapeHtml(it.quantityNote)}</span>` : ''}</p>
+                                        </div>
+                                        <div class="text-right">
+                                          <span class="text-lg sm:text-xl font-black text-purple-950">${formatPHP(it.specialWholesalePrice)}</span>
+                                          ${it.regularWholesalePrice !== null && it.regularWholesalePrice > 0 ? `<div class="flex justify-end">${renderPriceDeltaHtml(it.specialWholesalePrice, it.regularWholesalePrice)}</div>` : ''}
+                                        </div>
+                                      </div>
+                                    `).join('')}
+                                  </div>
+                                </div>
+                              `;
+                            }).join('')}
+                          </div>
+                        ` : ''}
 
                         <div class="relative">
                           <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
