@@ -1,4 +1,4 @@
-
+```html
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1108,7 +1108,7 @@
         stockMovements: mergeArrayById(loc.stockMovements, rem.stockMovements, delSets.stockMovements),
         cashAudits: mergeArrayByIdSmart(loc.cashAudits, rem.cashAudits, delSets.cashAudits),
         daybookEntries: mergeArrayByIdSmart(loc.daybookEntries, rem.daybookEntries, delSets.daybookEntries).map(normalizeDaybookEntry),
-        bonusValeHistory: mergeArrayById(loc.bonusValeHistory, rem.bonusValeHistory, delSets.bonusValeHistory),
+        bonusValeHistory: mergeArrayByIdSmart(loc.bonusValeHistory, rem.bonusValeHistory, delSets.bonusValeHistory),
         withdrawalRequests: mergeArrayByIdSmart(loc.withdrawalRequests, rem.withdrawalRequests, delSets.withdrawalRequests),
         absentRequests: mergeArrayByIdSmart(loc.absentRequests, rem.absentRequests, delSets.absentRequests),
         offDutyNotices: mergeOffDutyNotices(loc.offDutyNotices, rem.offDutyNotices, delSets.offDutyNotices),
@@ -1420,6 +1420,9 @@
         const ordSigList = (arr) => (Array.isArray(arr) ? arr : []).map(x => `${x?.id || ''}:${x?.status || ''}:${x?.statusUpdatedAt || x?.updatedAt || ''}:${x?.amount || 0}:${x?.scheduleDate || ''}:${x?.scheduleTime || ''}:${x?.assignedStaff || ''}:${x?.wasUpdated ? 1 : 0}:${(x?.acknowledgedBy || []).length}`).sort().join('|');
         const remoteOrdSig = ordSigList(remote.orders);
         const localOrdSig = ordSigList(db?.orders);
+        const bvSigList = (arr) => (Array.isArray(arr) ? arr : []).map(x => `${x?.id || ''}:${x?.type || ''}:${x?.amount || 0}:${x?.seenByStaff ? 1 : 0}:${x?.notifyPopup ? 1 : 0}`).sort().join('|');
+        const remoteBvSig = bvSigList(remote.bonusValeHistory);
+        const localBvSig = bvSigList(db?.bonusValeHistory);
 
         const hasRemoteChanges =
           force ||
@@ -1429,7 +1432,8 @@
           (remoteSprSig !== localSprSig) ||
           (remotePrcSig !== localPrcSig) ||
           (remoteUsrSig !== localUsrSig) ||
-          (remoteOrdSig !== localOrdSig);
+          (remoteOrdSig !== localOrdSig) ||
+          (remoteBvSig !== localBvSig);
 
         if (hasRemoteChanges) {
           if (!force && pendingCloudDirty) return false;
@@ -3057,6 +3061,110 @@
         .sort((a, b) => String(a.scheduleDate || '').localeCompare(String(b.scheduleDate || '')) || String(a.scheduleTime || '').localeCompare(String(b.scheduleTime || '')));
     }
 
+    function getUnreadBonusValeForStaff(staffId) {
+      const sid = String(staffId ?? '');
+      return (db.bonusValeHistory || [])
+        .filter(h => String(h?.staffId || '') === sid && Boolean(h?.notifyPopup) && !h?.seenByStaff)
+        .sort((a, b) => Date.parse(b.timestamp || b.updatedAt || 0) - Date.parse(a.timestamp || a.updatedAt || 0));
+    }
+
+    function openForcedBonusValeModal(entry, staffId, totalUnread) {
+      if (!entry) return;
+      if (forcedAnnTimer) { clearInterval(forcedAnnTimer); forcedAnnTimer = null; }
+      activeForcedAnnId = `bonusvale:${entry.id}:${entry.updatedAt || entry.timestamp || ''}`;
+      modalBackdropLocked = true;
+      const isBonus = entry.type === 'Bonus';
+      const waitSecs = 3;
+      const timeLabel = formatTimestamp12Hr(entry.timestamp || entry.updatedAt);
+
+      openModal(`
+        <div class="overflow-hidden rounded-2xl">
+          <div class="px-5 py-4 ${isBonus ? 'bg-gradient-to-r from-emerald-800 to-teal-700 text-white' : 'bg-gradient-to-r from-rose-800 to-amber-700 text-white'} flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-amber-400 text-amber-950 flex items-center justify-center shrink-0 animate-pulse">
+                <i data-lucide="${isBonus ? 'gift' : 'hand-coins'}" class="w-5 h-5"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[10px] font-black uppercase tracking-wider text-amber-200">${isBonus ? 'NEW BONUS RECORDED' : 'NEW VALE / DEDUCTION RECORDED'}</p>
+                <h3 class="text-base sm:text-lg font-black leading-tight truncate">${escapeHtml(entry.staffName || currentUser?.name || 'Staff')}</h3>
+              </div>
+            </div>
+            <span class="px-2.5 py-1 rounded-full bg-white/20 text-[10px] font-black shrink-0">${totalUnread} unread</span>
+          </div>
+          <div class="p-5 sm:p-6 space-y-4">
+            <div class="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+              <span class="px-2.5 py-0.5 rounded-full font-black uppercase ${isBonus ? 'bg-emerald-100 text-emerald-900' : 'bg-rose-100 text-rose-900'}">${escapeHtml(entry.type)}</span>
+              <span class="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 font-bold">Date: ${escapeHtml(entry.date || todayStr())}${timeLabel ? ' • ' + escapeHtml(timeLabel) : ''}</span>
+            </div>
+
+            <div class="rounded-2xl ${isBonus ? 'bg-emerald-50 border-2 border-emerald-300' : 'bg-rose-50 border-2 border-rose-300'} p-5 text-center space-y-1">
+              <p class="text-[11px] font-black uppercase tracking-wider ${isBonus ? 'text-emerald-700' : 'text-rose-700'}">${isBonus ? 'Added to Payroll' : 'Deducted from Payroll'}</p>
+              <p class="text-3xl sm:text-4xl font-black ${isBonus ? 'text-emerald-900' : 'text-rose-800'}">${isBonus ? '+' : '-'}${formatPHP(entry.amount)}</p>
+            </div>
+
+            ${entry.note ? `
+              <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-950 font-semibold whitespace-pre-line">
+                <strong>Note:</strong> ${escapeHtml(entry.note)}
+              </div>
+            ` : ''}
+
+            <p class="text-[11px] text-slate-500 flex items-center gap-1.5">
+              <i data-lucide="info" class="w-3.5 h-3.5 shrink-0"></i>
+              Please review this ${isBonus ? 'Bonus' : 'Vale'} record carefully. Your acknowledgment is logged for Admin reference.
+            </p>
+
+            <button id="forced-bv-ack-btn" type="button" disabled
+              onclick="acknowledgeBonusVale('${escapeHtml(entry.id)}', '${escapeHtml(staffId)}', true)"
+              class="w-full py-3.5 rounded-xl font-black text-sm shadow-md transition-all opacity-60 cursor-not-allowed bg-slate-300 text-slate-700 flex items-center justify-center gap-2">
+              <i data-lucide="clock" class="w-4 h-4"></i>
+              <span>Please read (${waitSecs}s)...</span>
+            </button>
+          </div>
+        </div>
+      `, 'max-w-lg');
+
+      playAnnouncementChime();
+
+      let remain = waitSecs;
+      forcedAnnTimer = setInterval(() => {
+        remain -= 1;
+        const btn = document.getElementById('forced-bv-ack-btn');
+        if (!btn) {
+          clearInterval(forcedAnnTimer);
+          forcedAnnTimer = null;
+          return;
+        }
+        if (remain <= 0) {
+          clearInterval(forcedAnnTimer);
+          forcedAnnTimer = null;
+          btn.disabled = false;
+          btn.className = `w-full py-3.5 rounded-xl font-black text-sm shadow-md transition-all ${isBonus ? 'bg-emerald-700 hover:bg-emerald-800' : 'bg-rose-700 hover:bg-rose-800'} text-white flex items-center justify-center gap-2`;
+          btn.innerHTML = '<i data-lucide="check-circle-2" class="w-4 h-4"></i><span>Noted / Acknowledge</span>';
+          if (window.lucide) lucide.createIcons();
+        } else {
+          btn.innerHTML = `<i data-lucide="clock" class="w-4 h-4"></i><span>Please read (${remain}s)...</span>`;
+          if (window.lucide) lucide.createIcons();
+        }
+      }, 1000);
+    }
+
+    function acknowledgeBonusVale(id, staffId, fromForcedModal = false) {
+      const rec = (db.bonusValeHistory || []).find(h => String(h.id) === String(id));
+      if (!rec) return;
+      if (!rec.seenByStaff) {
+        const nowIso = new Date().toISOString();
+        rec.seenByStaff = true;
+        rec.acknowledgedAt = nowIso;
+        rec.updatedAt = nowIso;
+        addLog('Payroll', 'BONUS_VALE_ACK', `${currentUser?.name || staffId} acknowledged ${rec.type} of ${formatPHP(rec.amount)} (${rec.date})`, true);
+        showToast(`${rec.type} acknowledged!`, 'success');
+      }
+      if (fromForcedModal) {
+        closeModal(true);
+      }
+      renderStaffDashboard();
+    }
+
     function getForcedNoticeQueue(staffId) {
       const anns = getUnreadForcedAnnouncements(staffId).map(a => ({ kind: 'announcement', item: a, rank: a.priority === 'Urgent' ? 0 : 2 }));
       const offs = getUnreadOffDutyNoticesForStaff(staffId).map(n => ({ kind: 'offduty', item: n, rank: n.date === todayStr() ? 0 : 1 }));
@@ -3070,7 +3178,9 @@
         .map(p => ({ kind: 'price', item: p, rank: 1 }));
       const sprs = getUnreadSpecialPriceNoticesForStaff(staffId)
         .map(s => ({ kind: 'specialprice', item: s, rank: 0 }));
-      return [...sprs, ...anns, ...offs, ...ords, ...prcs].sort((a, b) => a.rank - b.rank);
+      const bvs = getUnreadBonusValeForStaff(staffId)
+        .map(h => ({ kind: 'bonusvale', item: h, rank: 0 }));
+      return [...bvs, ...sprs, ...anns, ...offs, ...ords, ...prcs].sort((a, b) => a.rank - b.rank);
     }
 
     function maybeShowForcedAnnouncementModal(staffId) {
@@ -3093,6 +3203,8 @@
         openForcedPriceAlertModal(next.item, staffId, queue.length);
       } else if (next.kind === 'specialprice') {
         openForcedSpecialPriceModal(next.item, staffId, queue.length);
+      } else if (next.kind === 'bonusvale') {
+        openForcedBonusValeModal(next.item, staffId, queue.length);
       } else {
         openForcedAnnouncementModal(next.item, staffId, queue.length);
       }
@@ -5074,7 +5186,7 @@
             const staffUnreadAnns = myAnnouncements.filter(a => !(Array.isArray(a.acknowledgedBy) && a.acknowledgedBy.includes(staff.id))).length;
             const staffUnreadOffs = upcomingOffDuty.filter(n => !(Array.isArray(n.acknowledgedBy) && n.acknowledgedBy.includes(staff.id))).length;
             const staffNoticesBadge = staffUnreadAnns + staffUnreadOffs;
-            const staffPayrollBadge = unreadWithdrawals.length + unreadAbsents.length;
+            const staffPayrollBadge = unreadWithdrawals.length + unreadAbsents.length + getUnreadBonusValeForStaff(staff.id).length;
             const staffDaybookBadge = unreadDaybookReviews.length;
             const staffPricesBadge = myUnreadPriceAlerts.length + myUnreadSpecialPrices.length;
             const tabs = [
@@ -5823,9 +5935,9 @@
                     <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between"><h2 class="font-bold text-slate-800 text-sm">My Bonus &amp; Vale History</h2><span class="text-xs text-slate-400 font-semibold">${myHistory.length} record(s)</span></div>
                     <div class="overflow-x-auto max-h-64 overflow-y-auto">
                       <table class="w-full text-sm">
-                        <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Type</th><th class="text-right px-4 py-2.5">Amount</th><th class="text-left px-4 py-2.5">Note</th></tr></thead>
+                        <thead class="bg-slate-50 text-xs uppercase text-slate-500 sticky top-0"><tr><th class="text-left px-4 py-2.5">Date</th><th class="text-left px-4 py-2.5">Type</th><th class="text-right px-4 py-2.5">Amount</th><th class="text-left px-4 py-2.5">Note</th><th class="text-center px-4 py-2.5">Status</th></tr></thead>
                         <tbody class="divide-y divide-slate-100">
-                          ${myHistory.length === 0 ? '<tr><td colspan="4" class="px-4 py-6 text-center text-slate-400 text-xs">No bonus or vale records yet.</td></tr>' : myHistory.map(h => `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(h.date)}</td><td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${h.type === 'Bonus' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}">${h.type}</span></td><td class="px-4 py-2.5 text-right font-bold ${h.type === 'Bonus' ? 'text-emerald-700' : 'text-red-600'}">${h.type === 'Bonus' ? '+' : '-'}${formatPHP(h.amount)}</td><td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(h.note || '-')}</td></tr>`).join('')}
+                          ${myHistory.length === 0 ? '<tr><td colspan="5" class="px-4 py-6 text-center text-slate-400 text-xs">No bonus or vale records yet.</td></tr>' : myHistory.map(h => `<tr><td class="px-4 py-2.5 whitespace-nowrap">${escapeHtml(h.date)}</td><td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${h.type === 'Bonus' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}">${escapeHtml(h.type)}</span></td><td class="px-4 py-2.5 text-right font-bold ${h.type === 'Bonus' ? 'text-emerald-700' : 'text-red-600'}">${h.type === 'Bonus' ? '+' : '-'}${formatPHP(h.amount)}</td><td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(h.note || '-')}</td><td class="px-4 py-2.5 text-center whitespace-nowrap">${h.notifyPopup && !h.seenByStaff ? `<button type="button" onclick="acknowledgeBonusVale('${escapeHtml(h.id)}', '${escapeHtml(staff.id)}', false)" class="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-amber-950 text-[10px] font-black">Acknowledge</button>` : (h.seenByStaff ? '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">Noted</span>' : '<span class="text-[10px] text-slate-400">—</span>')}</td></tr>`).join('')}
                         </tbody>
                       </table>
                     </div>
@@ -5933,7 +6045,11 @@
         type: 'Vale',
         amount: Number(req.amount || 0),
         note: `Approved cash advance${req.note ? `: ${req.note}` : ''}`,
-        timestamp: nowIso
+        notifyPopup: true,
+        seenByStaff: false,
+        acknowledgedAt: null,
+        timestamp: nowIso,
+        updatedAt: nowIso
       });
       addLog('Cash Advance', 'APPROVE', `Approved ${req.staffName}'s cash advance of ${formatPHP(req.amount)}`, true);
       showToast(`Approved ${req.staffName}'s cash advance & added to Vale!`, 'success');
@@ -7298,9 +7414,10 @@
         const type = document.getElementById('bv-type').value;
         const amount = Number(document.getElementById('bv-amount').value || 0);
         const note = document.getElementById('bv-note').value.trim();
-        db.bonusValeHistory.unshift({ id: uid('BVH'), date: document.getElementById('bv-date').value, staffId, staffName: stf ? stf.name : 'Unknown', type, amount, note, timestamp: new Date().toISOString() });
-        addLog('Payroll', 'BONUS_VALE', `Added ${type} ${formatPHP(amount)} for ${stf?.name || staffId}`);
-        saveDB(); closeModal(); showToast(`${type} recorded!`, 'success'); renderActiveTab();
+        const nowIso = new Date().toISOString();
+        db.bonusValeHistory.unshift({ id: uid('BVH'), date: document.getElementById('bv-date').value, staffId, staffName: stf ? stf.name : 'Unknown', type, amount, note, notifyPopup: true, seenByStaff: false, acknowledgedAt: null, timestamp: nowIso, updatedAt: nowIso });
+        addLog('Payroll', 'BONUS_VALE', `Added ${type} ${formatPHP(amount)} for ${stf?.name || staffId}`, true);
+        closeModal(); showToast(`${type} recorded — staff will be notified!`, 'success'); renderActiveTab();
       });
     }
 
