@@ -81,6 +81,46 @@
 
   <script>
     const STORE_KEY = 'jr_veg_spices_store_v2';
+    const SESSION_KEY = 'jr_veg_spices_session_v1';
+
+    function saveSessionState() {
+      try {
+        if (!currentUser || !currentUser.id) return;
+        localStorage.setItem(SESSION_KEY, JSON.stringify({
+          userId: String(currentUser.id),
+          activeTab: activeTab || 'dashboard',
+          staffActiveTab: staffActiveTab || 'home',
+          ordersSubTab: ordersSubTab || 'active',
+          staffOrdersSubTab: staffOrdersSubTab || 'active'
+        }));
+      } catch (_) {}
+    }
+
+    function clearSessionState() {
+      try { localStorage.removeItem(SESSION_KEY); } catch (_) {}
+    }
+
+    function restoreSessionState() {
+      try {
+        const raw = localStorage.getItem(SESSION_KEY);
+        if (!raw) return false;
+        const sess = JSON.parse(raw);
+        if (!sess || !sess.userId) return false;
+        const found = (db.users || []).find(u => u && String(u.id) === String(sess.userId));
+        if (!found) {
+          clearSessionState();
+          return false;
+        }
+        currentUser = found;
+        if (sess.activeTab) activeTab = sess.activeTab;
+        if (sess.staffActiveTab) staffActiveTab = sess.staffActiveTab;
+        if (sess.ordersSubTab) ordersSubTab = sess.ordersSubTab;
+        if (sess.staffOrdersSubTab) staffOrdersSubTab = sess.staffOrdersSubTab;
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
     const DEFAULT_ITEMS = [
       'Luzon De Uno',
       'Luzon Rambol',
@@ -727,6 +767,7 @@
 
     function switchStaffTab(tab) {
       staffActiveTab = tab;
+      saveSessionState();
       renderStaffDashboard();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -2585,6 +2626,8 @@
         if (db.logs.length > 500) db.logs.pop();
         saveDB(true);
         activeTab = 'dashboard';
+        staffActiveTab = 'home';
+        saveSessionState();
         showToast(`Welcome, ${found.name}!`, 'success');
         renderApp();
         if (db?.settings?.cloudSyncUrl && navigator.onLine) {
@@ -2659,6 +2702,7 @@
         staffClockTimer = null;
       }
       if (currentUser) addLog('Auth', 'LOGOUT', `${currentUser.name} logged out.`);
+      clearSessionState();
       currentUser = null;
       renderLogin();
     }
@@ -2768,6 +2812,7 @@
 
     function switchTab(tabId) {
       activeTab = tabId;
+      saveSessionState();
       renderApp();
     }
 
@@ -8280,7 +8325,15 @@
 
     loadDB();
     startAutoSyncListeners();
-    renderLogin();
+    if (restoreSessionState()) {
+      renderApp();
+      if (loginReloadConfirmed && !loginReloadConfirmed.toastShown) {
+        loginReloadConfirmed.toastShown = true;
+        showToast(`Updates applied! App reloaded at ${loginReloadConfirmed.timeLabel}.`, 'success');
+      }
+    } else {
+      renderLogin();
+    }
     if (db?.settings?.cloudSyncUrl && navigator.onLine) {
       if (pendingCloudDirty) syncTwoWayNow(false);
       else backgroundPullCheck(true);
