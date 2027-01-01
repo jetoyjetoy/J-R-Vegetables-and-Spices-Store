@@ -82,8 +82,8 @@
   <script>
     const STORE_KEY = 'jr_veg_spices_store_v2';
     const SESSION_KEY = 'jr_veg_spices_session_v1';
-    const APP_VERSION = '2027.01.02.5';
-    const APP_UPDATE_NOTES = 'Fixed Reply in Chat routing so private chat pop-ups open the exact private conversation (instead of defaulting to All Staff group chat) on both Admin and Staff portals.';
+    const APP_VERSION = '2027.01.02.6';
+    const APP_UPDATE_NOTES = 'Added live Sending..., Sent, Seen (with Seen by names in group chat), and Typing... indicators to the Store Chatbox, plus faster 3.5-second cloud sync.';
     const APP_LAST_VERSION_KEY = 'jr_veg_spices_last_seen_version_v1';
 
     function checkAndShowAppUpdatePopup() {
@@ -571,6 +571,7 @@
         priceAlerts: [],
         specialPriceNotices: [],
         chatMessages: [],
+        chatTyping: {},
         orders: [],
         logs: []
       };
@@ -758,6 +759,7 @@
         priceAlerts: [],
         specialPriceNotices: [],
         chatMessages: [],
+        chatTyping: {},
         orders: [],
         vyaparDaybookByDate: {},
         logs,
@@ -946,6 +948,7 @@
         priceAlerts: Array.isArray(safeData.priceAlerts) ? safeData.priceAlerts.map(normalizePriceAlert) : [],
         specialPriceNotices: Array.isArray(safeData.specialPriceNotices) ? safeData.specialPriceNotices.map(normalizeSpecialPriceNotice) : [],
         chatMessages: Array.isArray(safeData.chatMessages) ? safeData.chatMessages.map(normalizeChatMessage).filter(Boolean) : [],
+        chatTyping: (safeData.chatTyping && typeof safeData.chatTyping === 'object' && !Array.isArray(safeData.chatTyping)) ? { ...safeData.chatTyping } : {},
         orders: Array.isArray(safeData.orders) ? safeData.orders : [],
         vyaparDaybookByDate: (safeData.vyaparDaybookByDate && typeof safeData.vyaparDaybookByDate === 'object') ? safeData.vyaparDaybookByDate : {},
         logs: Array.isArray(safeData.logs) ? safeData.logs : [],
@@ -1160,6 +1163,7 @@
         priceAlerts: mergePriceAlerts(loc.priceAlerts, rem.priceAlerts, delSets.priceAlerts),
         specialPriceNotices: mergeSpecialPriceNotices(loc.specialPriceNotices, rem.specialPriceNotices, delSets.specialPriceNotices),
         chatMessages: mergeChatMessages(loc.chatMessages, rem.chatMessages, delSets.chatMessages),
+        chatTyping: mergeChatTyping(loc.chatTyping, rem.chatTyping),
         orders: mergeArrayByIdSmart(loc.orders, rem.orders, delSets.orders),
         vyaparDaybookByDate: { ...(rem.vyaparDaybookByDate || {}), ...(loc.vyaparDaybookByDate || {}) },
         logs: mergeArrayById(loc.logs, rem.logs, delSets.logs).slice(0, 500),
@@ -1379,6 +1383,20 @@
         try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); } catch (_) {}
         updateSyncStatusUI('synced');
 
+        if (pendingChatMsgIds.size > 0) {
+          const pushedIds = new Set((db.chatMessages || []).map(x => String(x?.id || '')));
+          let clearedAny = false;
+          for (const pid of Array.from(pendingChatMsgIds)) {
+            if (pushedIds.has(String(pid))) {
+              pendingChatMsgIds.delete(pid);
+              clearedAny = true;
+            }
+          }
+          if (clearedAny) {
+            refreshChatBubblesInPlace();
+          }
+        }
+
         if (moreEditsHappened && db?.settings?.autoSync !== false) {
           setTimeout(() => pushToCloudNow('followup'), 250);
         }
@@ -1484,6 +1502,15 @@
         const chatSigOf = (arr) => (Array.isArray(arr) ? arr : []).map(x => `${x?.id || ''}:${(x?.readBy || []).length}:${x?.updatedAt || ''}`).sort().join('|');
         const remoteChatSig = chatSigOf(remote.chatMessages);
         const localChatSig = chatSigOf(db?.chatMessages);
+        const typingSigOf = (obj) => {
+          if (!obj || typeof obj !== 'object') return '';
+          const now = Date.now();
+          return Object.entries(obj)
+            .filter(([, v]) => v && (now - (Date.parse(v.updatedAt || 0) || 0)) <= 12000)
+            .map(([k, v]) => `${k}:${v.updatedAt || ''}`).sort().join('|');
+        };
+        const remoteTypingSig = typingSigOf(remote.chatTyping);
+        const localTypingSig = typingSigOf(db?.chatTyping);
 
         const hasRemoteChanges =
           force ||
@@ -1496,7 +1523,8 @@
           (remoteOrdSig !== localOrdSig) ||
           (remoteBvSig !== localBvSig) ||
           (remoteGpsSig !== localGpsSig) ||
-          (remoteChatSig !== localChatSig);
+          (remoteChatSig !== localChatSig) ||
+          (remoteTypingSig !== localTypingSig);
 
         if (hasRemoteChanges) {
           if (!force && pendingCloudDirty) return false;
@@ -1526,7 +1554,22 @@
           const activeEl = document.activeElement;
           const isTypingStaffDaybook = activeEl && activeEl.dataset && activeEl.dataset.dbkDenom === 'sdbk';
           const isTypingSearch = activeEl && (activeEl.id === 'pa-search-input' || activeEl.id === 'staff-pa-search-input' || activeEl.id === 'admin-chat-input' || activeEl.id === 'staff-chat-input');
-          if (document.getElementById('modal-backdrop')?.classList.contains('hidden') && !isTypingStaffDaybook && !isTypingSearch) {
+          // Clear confirmed pending chat message IDs
+          if (pendingChatMsgIds.size > 0 && Array.isArray(remote.chatMessages)) {
+            const remMsgIds = new Set(remote.chatMessages.map(x => String(x?.id || '')));
+            for (const pid of Array.from(pendingChatMsgIds)) {
+              if (remMsgIds.has(String(pid))) pendingChatMsgIds.delete(pid);
+            }
+          }
+          const isTypingChat = activeEl && (activeEl.id === 'admin-chat-input' || activeEl.id === 'staff-chat-input');
+          if (isTypingChat) {
+            const chActive = getActiveChatChannelId();
+            if (chActive !== null) {
+              markChatChannelRead(chActive, true);
+              refreshChatBubblesInPlace(chActive);
+              updateChatTypingDom(chActive);
+            }
+          } else if (document.getElementById('modal-backdrop')?.classList.contains('hidden') && !isTypingStaffDaybook && !isTypingSearch) {
             if (currentUser?.role === 'staff') {
               renderStaffDashboard();
               setTimeout(() => maybeShowForcedAnnouncementModal(currentUser.staffId), 150);
@@ -1604,7 +1647,7 @@
         } else {
           backgroundPullCheck(false);
         }
-      }, 10000);
+      }, 3500);
     }
 
     function addLog(module, action, details, immediateSync = false) {
@@ -2600,6 +2643,149 @@
     const CHAT_CAP = 300;
     let adminChatChannel = 'ALL';
     let staffChatChannel = 'ALL';
+    const pendingChatMsgIds = new Set();
+    let lastTypingPushAt = 0;
+    let lastTypingChannel = null;
+    let typingIdleTimer = null;
+
+    function mergeChatTyping(localObj, remoteObj) {
+      const now = Date.now();
+      const maxAgeMs = 15000;
+      const out = {};
+      const apply = (obj) => {
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+        Object.entries(obj).forEach(([k, v]) => {
+          if (!v || typeof v !== 'object') return;
+          const ts = Date.parse(v.updatedAt || 0) || 0;
+          if (!ts || now - ts > maxAgeMs) return;
+          const prevTs = out[k] ? (Date.parse(out[k].updatedAt || 0) || 0) : 0;
+          if (ts >= prevTs) out[k] = { ...v };
+        });
+      };
+      apply(localObj);
+      apply(remoteObj);
+      return out;
+    }
+
+    function getTypingUsersForChannel(channel) {
+      if (!currentUser || !db?.chatTyping) return [];
+      const uidMe = String(currentUser.id || '');
+      const ch = String(channel || 'ALL');
+      const now = Date.now();
+      return Object.values(db.chatTyping)
+        .filter(t => t && String(t.channel) === ch && String(t.userId) !== uidMe)
+        .filter(t => {
+          const ts = Date.parse(t.updatedAt || 0) || 0;
+          return ts > 0 && (now - ts) <= 12000;
+        });
+    }
+
+    function buildChatTypingIndicatorHtml(channel) {
+      const typers = getTypingUsersForChannel(channel);
+      if (typers.length === 0) return '';
+      const names = typers.map(t => escapeHtml(t.name || 'Someone'));
+      const label = names.length === 1
+        ? `${names[0]} is typing...`
+        : names.length === 2
+          ? `${names[0]} and ${names[1]} are typing...`
+          : `${names.slice(0, 2).join(', ')} and ${names.length - 2} more are typing...`;
+      return `
+        <div class="px-4 py-1.5 bg-slate-50/90 border-t border-slate-100 flex items-center gap-2 text-xs font-bold text-emerald-700">
+          <span class="inline-flex items-center gap-0.5">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce" style="animation-delay:0ms"></span>
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce" style="animation-delay:150ms"></span>
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce" style="animation-delay:300ms"></span>
+          </span>
+          <span>${label}</span>
+        </div>
+      `;
+    }
+
+    function getActiveChatChannelId() {
+      if (!currentUser) return null;
+      if (currentUser.role === 'admin' && activeTab === 'chat') return String(adminChatChannel || 'ALL');
+      if (currentUser.role === 'staff' && staffActiveTab === 'chat') {
+        const sid = String(currentUser.staffId || '');
+        return (staffChatChannel === 'ADMIN' || String(staffChatChannel) === sid) ? sid : 'ALL';
+      }
+      return null;
+    }
+
+    function updateChatTypingDom(channel = null) {
+      const el = document.getElementById('chat-typing-indicator');
+      if (!el) return;
+      const ch = channel !== null ? String(channel) : getActiveChatChannelId();
+      if (ch === null) return;
+      el.innerHTML = buildChatTypingIndicatorHtml(ch);
+    }
+
+    function refreshChatBubblesInPlace(channel = null) {
+      const scroller = document.getElementById('chat-messages-scroll');
+      if (!scroller) return;
+      const ch = channel !== null ? String(channel) : getActiveChatChannelId();
+      if (ch === null) return;
+      const nearBottom = (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) < 120;
+      const msgs = (db.chatMessages || [])
+        .map(normalizeChatMessage)
+        .filter(m => m && m.channel === ch)
+        .sort((a, b) => (Date.parse(a.timestamp || 0) || 0) - (Date.parse(b.timestamp || 0) || 0));
+      scroller.innerHTML = buildChatBubblesHtml(msgs);
+      if (window.lucide) lucide.createIcons();
+      if (nearBottom) scroller.scrollTop = scroller.scrollHeight;
+    }
+
+    function clearMyChatTyping(channel, pushNow = false) {
+      if (!currentUser || !currentUser.id) return;
+      if (!db.chatTyping || typeof db.chatTyping !== 'object') db.chatTyping = {};
+      const ch = String(channel || lastTypingChannel || 'ALL');
+      const key = `${ch}::${String(currentUser.id)}`;
+      if (db.chatTyping[key]) {
+        delete db.chatTyping[key];
+        lastTypingPushAt = 0;
+        lastTypingChannel = null;
+        if (pushNow) saveDB(false, true);
+      }
+      if (typingIdleTimer) { clearTimeout(typingIdleTimer); typingIdleTimer = null; }
+    }
+
+    function onChatInputTyping(channel, inputId) {
+      if (!currentUser || !currentUser.id) return;
+      const inp = document.getElementById(inputId);
+      const val = String(inp?.value || '');
+      const ch = String(channel || 'ALL');
+      if (!val.trim()) {
+        clearMyChatTyping(ch, true);
+        return;
+      }
+      if (!db.chatTyping || typeof db.chatTyping !== 'object') db.chatTyping = {};
+      const key = `${ch}::${String(currentUser.id)}`;
+      const now = Date.now();
+      db.chatTyping[key] = {
+        userId: String(currentUser.id),
+        name: currentUser.name || (currentUser.role === 'admin' ? 'Admin' : 'Staff'),
+        role: currentUser.role === 'admin' ? 'admin' : 'staff',
+        channel: ch,
+        updatedAt: new Date(now).toISOString()
+      };
+      lastTypingChannel = ch;
+      if (now - lastTypingPushAt > 3500) {
+        lastTypingPushAt = now;
+        saveDB(false, true);
+      }
+      if (typingIdleTimer) clearTimeout(typingIdleTimer);
+      typingIdleTimer = setTimeout(() => {
+        clearMyChatTyping(ch, true);
+      }, 6000);
+    }
+
+    function resolveReaderName(userId) {
+      const uidStr = String(userId || '');
+      const u = (db.users || []).find(x => String(x.id) === uidStr);
+      if (u && u.name) return u.name;
+      const s = (db.staff || []).find(x => String(x.id) === uidStr);
+      if (s && s.name) return s.name;
+      return 'Staff';
+    }
 
     function normalizeChatMessage(m) {
       if (!m || typeof m !== 'object' || !m.id) return null;
@@ -2872,6 +3058,8 @@
         timestamp: nowIso,
         updatedAt: nowIso
       };
+      pendingChatMsgIds.add(msg.id);
+      clearMyChatTyping(channel, false);
       db.chatMessages.push(msg);
       if (db.chatMessages.length > CHAT_CAP) db.chatMessages = db.chatMessages.slice(-CHAT_CAP);
       if (inp) inp.value = '';
@@ -2934,6 +3122,21 @@
                 <p class="whitespace-pre-line break-words leading-snug">${escapeHtml(m.text)}</p>
                 <div class="flex items-center justify-end gap-1.5 mt-1 text-[10px] ${isMe ? 'text-emerald-100/90' : 'text-slate-400'}">
                   <span>${escapeHtml(timeStr)}</span>
+                  ${isMe ? (() => {
+                    const isSending = pendingChatMsgIds.has(m.id);
+                    const otherReaders = (m.readBy || []).filter(id => String(id) !== uidMe);
+                    if (isSending) {
+                      return `<span class="inline-flex items-center gap-0.5 text-amber-200 font-bold" title="Sending to cloud..."><i data-lucide="clock" class="w-3 h-3 animate-pulse"></i><span>Sending...</span></span>`;
+                    }
+                    if (otherReaders.length > 0) {
+                      const readerNames = otherReaders.map(resolveReaderName);
+                      const seenLabel = m.channel === 'ALL'
+                        ? (readerNames.length === 1 ? `Seen by ${readerNames[0]}` : `Seen by ${readerNames.length}`)
+                        : 'Seen';
+                      return `<span class="inline-flex items-center gap-0.5 text-sky-200 font-bold" title="${escapeHtml('Seen by: ' + readerNames.join(', '))}"><i data-lucide="check-check" class="w-3.5 h-3.5"></i><span>${escapeHtml(seenLabel)}</span></span>`;
+                    }
+                    return `<span class="inline-flex items-center gap-0.5 text-emerald-100/90 font-semibold" title="Sent to cloud"><i data-lucide="check" class="w-3 h-3"></i><span>Sent</span></span>`;
+                  })() : ''}
                   ${(isMe || currentUser?.role === 'admin') ? `<button type="button" onclick="deleteChatMessage('${escapeHtml(m.id)}')" title="Delete message" class="opacity-60 hover:opacity-100 hover:text-rose-300 transition"><i data-lucide="trash-2" class="w-3 h-3"></i></button>` : ''}
                 </div>
               </div>
@@ -3014,8 +3217,9 @@
               <div id="chat-messages-scroll" class="flex-1 overflow-y-auto p-4 space-y-2.5 bg-slate-50/80">
                 ${buildChatBubblesHtml(msgs)}
               </div>
+              <div id="chat-typing-indicator" class="shrink-0">${buildChatTypingIndicatorHtml(currentCh.id)}</div>
               <form onsubmit="event.preventDefault(); sendChatMessage('${escapeHtml(currentCh.id)}', 'admin-chat-input');" class="p-3 bg-white border-t border-slate-200 flex items-center gap-2 shrink-0">
-                <input id="admin-chat-input" type="text" placeholder="Type a message to ${escapeHtml(currentCh.id === 'ALL' ? 'all staff' : currentCh.label)}..."
+                <input id="admin-chat-input" type="text" oninput="onChatInputTyping('${escapeHtml(currentCh.id)}', 'admin-chat-input')" placeholder="Type a message to ${escapeHtml(currentCh.id === 'ALL' ? 'all staff' : currentCh.label)}..."
                   class="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100" />
                 <button type="submit" class="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-black inline-flex items-center gap-1.5 shadow-sm shrink-0">
                   <i data-lucide="send" class="w-4 h-4"></i> Send
@@ -6494,8 +6698,9 @@
                           <div id="chat-messages-scroll" class="flex-1 overflow-y-auto p-4 space-y-2.5 bg-slate-50/80">
                             ${buildChatBubblesHtml(msgs)}
                           </div>
+                          <div id="chat-typing-indicator" class="shrink-0">${buildChatTypingIndicatorHtml(chId)}</div>
                           <form onsubmit="event.preventDefault(); sendChatMessage('${escapeHtml(chId)}', 'staff-chat-input');" class="p-3 bg-white border-t border-slate-200 flex items-center gap-2 shrink-0">
-                            <input id="staff-chat-input" type="text" placeholder="Type a message..."
+                            <input id="staff-chat-input" type="text" oninput="onChatInputTyping('${escapeHtml(chId)}', 'staff-chat-input')" placeholder="Type a message..."
                               class="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100" />
                             <button type="submit" class="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-black inline-flex items-center gap-1.5 shadow-sm shrink-0">
                               <i data-lucide="send" class="w-4 h-4"></i> Send
