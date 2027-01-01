@@ -82,8 +82,8 @@
   <script>
     const STORE_KEY = 'jr_veg_spices_store_v2';
     const SESSION_KEY = 'jr_veg_spices_session_v1';
-    const APP_VERSION = '2027.01.02.3';
-    const APP_UPDATE_NOTES = 'Added automatic Store Chatbox pop-up alerts with sound, message preview, Reply in Chat, and Mark as Read buttons for both Admin and Staff.';
+    const APP_VERSION = '2027.01.02.4';
+    const APP_UPDATE_NOTES = 'Fixed Reply in Chat button in chat pop-up alerts so it automatically switches straight to the Chat tab and focuses the message box.';
     const APP_LAST_VERSION_KEY = 'jr_veg_spices_last_seen_version_v1';
 
     function checkAndShowAppUpdatePopup() {
@@ -2809,7 +2809,7 @@
       if (isAdmin) {
         adminChatChannel = ch;
         activeTab = 'chat';
-        saveSession();
+        saveSessionState();
         renderApp();
         setTimeout(() => {
           const inp = document.getElementById('admin-chat-input');
@@ -2818,7 +2818,7 @@
       } else {
         staffChatChannel = ch;
         staffActiveTab = 'chat';
-        saveSession();
+        saveSessionState();
         renderStaffDashboard();
         setTimeout(() => {
           const inp = document.getElementById('staff-chat-input');
