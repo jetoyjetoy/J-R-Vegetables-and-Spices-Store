@@ -82,8 +82,8 @@
   <script>
     const STORE_KEY = 'jr_veg_spices_store_v2';
     const SESSION_KEY = 'jr_veg_spices_session_v1';
-    const APP_VERSION = '2027.01.02.2';
-    const APP_UPDATE_NOTES = 'Added Store Chatbox (All Staff group chat + private Admin ↔ Staff direct messages) with unread badges and instant cloud sync.';
+    const APP_VERSION = '2027.01.02.3';
+    const APP_UPDATE_NOTES = 'Added automatic Store Chatbox pop-up alerts with sound, message preview, Reply in Chat, and Mark as Read buttons for both Admin and Staff.';
     const APP_LAST_VERSION_KEY = 'jr_veg_spices_last_seen_version_v1';
 
     function checkAndShowAppUpdatePopup() {
@@ -1481,7 +1481,7 @@
         const gpsSigOf = (s) => `${s?.gpsEnabled ? 1 : 0}:${s?.storeLat ?? ''}:${s?.storeLng ?? ''}:${s?.gpsRadiusMeters || 100}:${s?.gpsMode || 'strict'}:${s?.gpsUpdatedAt || ''}`;
         const remoteGpsSig = gpsSigOf(remote.settings);
         const localGpsSig = gpsSigOf(db?.settings);
-        const chatSigOf = (arr) => (Array.isArray(arr) ? arr : []).map(x => `${x?.id || ''}:${(x?.readBy || []).length}`).sort().join('|');
+        const chatSigOf = (arr) => (Array.isArray(arr) ? arr : []).map(x => `${x?.id || ''}:${(x?.readBy || []).length}:${x?.updatedAt || ''}`).sort().join('|');
         const remoteChatSig = chatSigOf(remote.chatMessages);
         const localChatSig = chatSigOf(db?.chatMessages);
 
@@ -2679,6 +2679,179 @@
       return changed;
     }
 
+    function getUnreadChatGroupsForAdmin() {
+      if (!currentUser || currentUser.role !== 'admin') return [];
+      const uidMe = String(currentUser.id || '');
+      const viewingChat = activeTab === 'chat';
+      const byCh = new Map();
+      (db.chatMessages || [])
+        .map(normalizeChatMessage)
+        .filter(Boolean)
+        .filter(m => m.senderId !== uidMe && !(m.readBy || []).includes(uidMe))
+        .filter(m => !(viewingChat && String(adminChatChannel) === String(m.channel)))
+        .sort((a, b) => (Date.parse(a.timestamp || 0) || 0) - (Date.parse(b.timestamp || 0) || 0))
+        .forEach(m => {
+          if (!byCh.has(m.channel)) byCh.set(m.channel, []);
+          byCh.get(m.channel).push(m);
+        });
+      return Array.from(byCh.entries()).map(([channel, messages]) => ({
+        id: `${channel}:${messages[messages.length - 1].id}`,
+        channel,
+        messages,
+        latest: messages[messages.length - 1],
+        statusUpdatedAt: messages[messages.length - 1].timestamp
+      }));
+    }
+
+    function getUnreadChatGroupsForStaff(staffId) {
+      if (!currentUser || currentUser.role !== 'staff') return [];
+      const uidMe = String(currentUser.id || '');
+      const sid = String(staffId || '');
+      const viewingChat = staffActiveTab === 'chat';
+      const byCh = new Map();
+      (db.chatMessages || [])
+        .map(normalizeChatMessage)
+        .filter(Boolean)
+        .filter(m => m.channel === 'ALL' || m.channel === sid)
+        .filter(m => m.senderId !== uidMe && !(m.readBy || []).includes(uidMe))
+        .filter(m => !(viewingChat && String(staffChatChannel) === String(m.channel)))
+        .sort((a, b) => (Date.parse(a.timestamp || 0) || 0) - (Date.parse(b.timestamp || 0) || 0))
+        .forEach(m => {
+          if (!byCh.has(m.channel)) byCh.set(m.channel, []);
+          byCh.get(m.channel).push(m);
+        });
+      return Array.from(byCh.entries()).map(([channel, messages]) => ({
+        id: `${channel}:${messages[messages.length - 1].id}`,
+        channel,
+        messages,
+        latest: messages[messages.length - 1],
+        statusUpdatedAt: messages[messages.length - 1].timestamp
+      }));
+    }
+
+    function getChatChannelTitle(channel, isAdmin) {
+      if (String(channel) === 'ALL') return 'All Staff (Group Chat)';
+      if (!isAdmin) return 'Private Chat • Admin';
+      const st = (db.staff || []).find(s => String(s.id) === String(channel));
+      return st ? `Private Chat • ${st.name}` : 'Private Chat • Staff';
+    }
+
+    function openChatMessagePopup(group, isAdmin, totalGroups = 1) {
+      if (!group || !group.messages || group.messages.length === 0) return;
+      if (forcedAnnTimer) { clearInterval(forcedAnnTimer); forcedAnnTimer = null; }
+      const ch = String(group.channel);
+      const isGroup = ch === 'ALL';
+      const chTitle = getChatChannelTitle(ch, isAdmin);
+      const count = group.messages.length;
+      const latest = group.latest;
+      if (!isAdmin) {
+        activeForcedAnnId = `chat:${group.id}::${group.statusUpdatedAt || ''}`;
+      }
+      playAnnouncementChime();
+
+      const msgRows = group.messages.slice(-5).map(m => {
+        const when = m.timestamp ? new Date(m.timestamp).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
+        return `
+          <div class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <span class="text-xs font-black text-slate-900 truncate">${escapeHtml(m.senderName || (m.senderRole === 'admin' ? 'Admin' : 'Staff'))}</span>
+              ${when ? `<span class="text-[10px] font-bold text-slate-400 shrink-0">${when}</span>` : ''}
+            </div>
+            <p class="text-sm font-medium text-slate-800 whitespace-pre-wrap break-words leading-snug">${escapeHtml(m.text)}</p>
+          </div>
+        `;
+      }).join('');
+      const hiddenCount = Math.max(0, count - 5);
+
+      openModal(`
+        <div class="overflow-hidden rounded-2xl">
+          <div class="px-5 py-4 ${isGroup ? 'bg-indigo-700' : 'bg-emerald-700'} text-white flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+                <i data-lucide="${isGroup ? 'users' : 'message-square-dot'}" class="w-5 h-5"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[10px] font-black uppercase tracking-wider opacity-90">${isGroup ? 'NEW GROUP MESSAGE' : 'NEW PRIVATE MESSAGE'}</p>
+                <h3 class="text-base sm:text-lg font-black leading-tight truncate">${escapeHtml(chTitle)}</h3>
+              </div>
+            </div>
+            <span class="px-2.5 py-1 rounded-full bg-white/20 text-[10px] font-black shrink-0">${count} ${count === 1 ? 'new' : 'unread'}</span>
+          </div>
+          <div class="p-5 sm:p-6 space-y-3.5">
+            <div class="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+              ${hiddenCount > 0 ? `<p class="text-[11px] font-bold text-slate-500 text-center">+ ${hiddenCount} earlier unread ${hiddenCount === 1 ? 'message' : 'messages'}</p>` : ''}
+              ${msgRows}
+            </div>
+            ${totalGroups > 1 ? `<p class="text-[11px] font-bold text-slate-500 text-center">${totalGroups - 1} more chat conversation${totalGroups - 1 === 1 ? '' : 's'} waiting</p>` : ''}
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+              <button type="button" onclick="replyToChatFromPopup('${escapeHtml(ch)}', ${isAdmin ? 'true' : 'false'})"
+                class="w-full py-3 rounded-xl ${isGroup ? 'bg-indigo-700 hover:bg-indigo-800' : 'bg-emerald-700 hover:bg-emerald-800'} text-white font-black text-sm shadow-md flex items-center justify-center gap-2">
+                <i data-lucide="reply" class="w-4 h-4"></i>
+                <span>Reply in Chat</span>
+              </button>
+              <button type="button" onclick="dismissChatPopup('${escapeHtml(ch)}', ${isAdmin ? 'true' : 'false'})"
+                class="w-full py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-sm border border-slate-200 flex items-center justify-center gap-2">
+                <i data-lucide="check-check" class="w-4 h-4"></i>
+                <span>Mark as Read</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      `, 'max-w-lg');
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function replyToChatFromPopup(channel, isAdmin) {
+      const ch = String(channel || 'ALL');
+      markChatChannelRead(ch, false);
+      activeForcedAnnId = null;
+      closeModal(true);
+      if (isAdmin) {
+        adminChatChannel = ch;
+        activeTab = 'chat';
+        saveSession();
+        renderApp();
+        setTimeout(() => {
+          const inp = document.getElementById('admin-chat-input');
+          if (inp) inp.focus();
+        }, 120);
+      } else {
+        staffChatChannel = ch;
+        staffActiveTab = 'chat';
+        saveSession();
+        renderStaffDashboard();
+        setTimeout(() => {
+          const inp = document.getElementById('staff-chat-input');
+          if (inp) inp.focus();
+        }, 120);
+      }
+    }
+
+    function dismissChatPopup(channel, isAdmin) {
+      const ch = String(channel || 'ALL');
+      markChatChannelRead(ch, false);
+      activeForcedAnnId = null;
+      closeModal(true);
+      if (isAdmin) {
+        renderApp();
+        setTimeout(maybeShowAdminCompletedOrderAlert, 150);
+      } else {
+        renderStaffDashboard();
+        if (currentUser?.staffId) {
+          setTimeout(() => maybeShowForcedAnnouncementModal(currentUser.staffId), 150);
+        }
+      }
+    }
+
+    function maybeShowAdminChatAlert() {
+      if (!currentUser || currentUser.role !== 'admin') return;
+      const groups = getUnreadChatGroupsForAdmin();
+      if (groups.length === 0) return;
+      const backdrop = document.getElementById('modal-backdrop');
+      if (backdrop && !backdrop.classList.contains('hidden')) return;
+      openChatMessagePopup(groups[0], true, groups.length);
+    }
+
     function sendChatMessage(channel, inputId) {
       if (!currentUser) return;
       const inp = document.getElementById(inputId);
@@ -3506,7 +3679,9 @@
         .map(s => ({ kind: 'specialprice', item: s, rank: 0 }));
       const bvs = getUnreadBonusValeForStaff(staffId)
         .map(h => ({ kind: 'bonusvale', item: h, rank: 0 }));
-      return [...bvs, ...sprs, ...anns, ...offs, ...ords, ...prcs].sort((a, b) => a.rank - b.rank);
+      const chats = getUnreadChatGroupsForStaff(staffId)
+        .map(g => ({ kind: 'chat', item: g, rank: 0 }));
+      return [...chats, ...bvs, ...sprs, ...anns, ...offs, ...ords, ...prcs].sort((a, b) => a.rank - b.rank);
     }
 
     function maybeShowForcedAnnouncementModal(staffId) {
@@ -3531,6 +3706,8 @@
         openForcedSpecialPriceModal(next.item, staffId, queue.length);
       } else if (next.kind === 'bonusvale') {
         openForcedBonusValeModal(next.item, staffId, queue.length);
+      } else if (next.kind === 'chat') {
+        openChatMessagePopup(next.item, false, queue.length);
       } else {
         openForcedAnnouncementModal(next.item, staffId, queue.length);
       }
@@ -4858,7 +5035,10 @@
       const pendingDone = (db.orders || []).filter(o => o.status === 'Completed' && o.adminNotifiedCompleted === false)
         .map(o => ({ kind: 'completed', ord: o }));
       const queue = [...pendingDelivery, ...pendingDone];
-      if (queue.length === 0) return;
+      if (queue.length === 0) {
+        maybeShowAdminChatAlert();
+        return;
+      }
       const backdrop = document.getElementById('modal-backdrop');
       if (backdrop && !backdrop.classList.contains('hidden')) return;
 
