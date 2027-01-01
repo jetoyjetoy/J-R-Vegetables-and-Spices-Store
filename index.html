@@ -82,6 +82,46 @@
   <script>
     const STORE_KEY = 'jr_veg_spices_store_v2';
     const SESSION_KEY = 'jr_veg_spices_session_v1';
+    const APP_VERSION = '2027.01.02.1';
+    const APP_UPDATE_NOTES = 'Synced GPS Geofence across devices, Bonus/Vale pop-ups with acknowledgment, persistent login tab on refresh, enhanced Orders actions, and bulk Customer Special Prices.';
+    const APP_LAST_VERSION_KEY = 'jr_veg_spices_last_seen_version_v1';
+
+    function checkAndShowAppUpdatePopup() {
+      try {
+        const lastSeen = localStorage.getItem(APP_LAST_VERSION_KEY);
+        if (lastSeen === APP_VERSION) return false;
+        localStorage.setItem(APP_LAST_VERSION_KEY, APP_VERSION);
+        const nowTime = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+        openModal(`
+          <div class="overflow-hidden rounded-2xl">
+            <div class="px-5 py-4 bg-gradient-to-r from-emerald-800 to-teal-700 text-white flex items-center gap-3">
+              <div class="w-10 h-10 rounded-xl bg-amber-400 text-amber-950 flex items-center justify-center shrink-0">
+                <i data-lucide="sparkles" class="w-5 h-5"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[10px] font-black uppercase tracking-wider text-amber-200">Update Applied Successfully</p>
+                <h3 class="text-lg font-black leading-tight">Version v${escapeHtml(APP_VERSION)}</h3>
+              </div>
+            </div>
+            <div class="p-5 sm:p-6 space-y-4">
+              <p class="text-sm text-slate-700 font-medium">
+                The latest update is now active on this device (applied at <strong>${escapeHtml(nowTime)}</strong>).
+              </p>
+              <div class="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs text-emerald-950 leading-relaxed">
+                <p class="font-black uppercase text-[10px] text-emerald-700 mb-1">What&apos;s New</p>
+                <p>${escapeHtml(APP_UPDATE_NOTES)}</p>
+              </div>
+              <button type="button" onclick="closeModal()" class="w-full py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-black shadow-md flex items-center justify-center gap-2">
+                <i data-lucide="check-circle-2" class="w-4 h-4"></i> OK, Got It
+              </button>
+            </div>
+          </div>
+        `, 'max-w-md');
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
 
     function saveSessionState() {
       try {
@@ -2590,6 +2630,7 @@
               </div>
               <div class="bg-slate-50 rounded-xl p-3 border border-slate-200 text-xs text-slate-500 text-center">
                 Sign in with your assigned username and password. Contact Admin if you need help resetting your account.
+                <div class="mt-1.5 text-[10px] font-bold text-slate-400">App Version: <span class="font-mono text-emerald-700">v${escapeHtml(APP_VERSION)}</span></div>
               </div>
             </form>
           </div>
@@ -8466,6 +8507,7 @@
     } else {
       renderLogin();
     }
+    setTimeout(() => checkAndShowAppUpdatePopup(), 250);
     if (db?.settings?.cloudSyncUrl && navigator.onLine) {
       if (pendingCloudDirty) syncTwoWayNow(false);
       else backgroundPullCheck(true);
