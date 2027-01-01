@@ -82,8 +82,8 @@
   <script>
     const STORE_KEY = 'jr_veg_spices_store_v2';
     const SESSION_KEY = 'jr_veg_spices_session_v1';
-    const APP_VERSION = '2027.01.02.4';
-    const APP_UPDATE_NOTES = 'Fixed Reply in Chat button in chat pop-up alerts so it automatically switches straight to the Chat tab and focuses the message box.';
+    const APP_VERSION = '2027.01.02.5';
+    const APP_UPDATE_NOTES = 'Fixed Reply in Chat routing so private chat pop-ups open the exact private conversation (instead of defaulting to All Staff group chat) on both Admin and Staff portals.';
     const APP_LAST_VERSION_KEY = 'jr_veg_spices_last_seen_version_v1';
 
     function checkAndShowAppUpdatePopup() {
@@ -2708,13 +2708,14 @@
       const uidMe = String(currentUser.id || '');
       const sid = String(staffId || '');
       const viewingChat = staffActiveTab === 'chat';
+      const activeStaffChId = staffChatChannel === 'ADMIN' ? sid : 'ALL';
       const byCh = new Map();
       (db.chatMessages || [])
         .map(normalizeChatMessage)
         .filter(Boolean)
         .filter(m => m.channel === 'ALL' || m.channel === sid)
         .filter(m => m.senderId !== uidMe && !(m.readBy || []).includes(uidMe))
-        .filter(m => !(viewingChat && String(staffChatChannel) === String(m.channel)))
+        .filter(m => !(viewingChat && activeStaffChId === String(m.channel)))
         .sort((a, b) => (Date.parse(a.timestamp || 0) || 0) - (Date.parse(b.timestamp || 0) || 0))
         .forEach(m => {
           if (!byCh.has(m.channel)) byCh.set(m.channel, []);
@@ -2816,7 +2817,7 @@
           if (inp) inp.focus();
         }, 120);
       } else {
-        staffChatChannel = ch;
+        staffChatChannel = ch === 'ALL' ? 'ALL' : 'ADMIN';
         staffActiveTab = 'chat';
         saveSessionState();
         renderStaffDashboard();
@@ -6453,7 +6454,7 @@
 
                 ${staffActiveTab === 'chat' ? `
                   ${(() => {
-                    const chId = staffChatChannel === 'ADMIN' ? String(staff.id) : 'ALL';
+                    const chId = (staffChatChannel === 'ADMIN' || String(staffChatChannel) === String(staff.id)) ? String(staff.id) : 'ALL';
                     markChatChannelRead(chId, true);
                     const grpUnread = getChatUnreadCountForStaff(staff.id, 'ALL');
                     const admUnread = getChatUnreadCountForStaff(staff.id, String(staff.id));
