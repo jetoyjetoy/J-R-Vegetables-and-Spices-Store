@@ -82,8 +82,8 @@
   <script>
     const STORE_KEY = 'jr_veg_spices_store_v2';
     const SESSION_KEY = 'jr_veg_spices_session_v1';
-    const APP_VERSION = '2027.01.02.6';
-    const APP_UPDATE_NOTES = 'Added live Sending..., Sent, Seen (with Seen by names in group chat), and Typing... indicators to the Store Chatbox, plus faster 3.5-second cloud sync.';
+    const APP_VERSION = '2027.01.02.7';
+    const APP_UPDATE_NOTES = 'Added Seen and Pending staff name badges under every Off-Duty / No Duty Notice so Admin can immediately see who has already viewed it.';
     const APP_LAST_VERSION_KEY = 'jr_veg_spices_last_seen_version_v1';
 
     function checkAndShowAppUpdatePopup() {
@@ -7869,13 +7869,36 @@
               <h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="calendar-off" class="w-4 h-4 text-indigo-600"></i> Off-Duty / No Duty Notices (${offDutyNotices.length})</h3>
               <button onclick="openOffDutyNoticeModal()" class="text-xs font-bold text-indigo-700 hover:underline">+ Add Notice</button>
             </div>
-            <div class="divide-y divide-slate-100 max-h-52 overflow-y-auto">
+            <div class="divide-y divide-slate-100 max-h-80 overflow-y-auto">
               ${offDutyNotices.length === 0 ? '<p class="p-4 text-center text-xs text-slate-400">No off-duty notices scheduled.</p>' : offDutyNotices.map(n => {
-                const ackIds = Array.isArray(n.acknowledgedBy) ? n.acknowledgedBy : [];
+                const ackSet = new Set((Array.isArray(n.acknowledgedBy) ? n.acknowledgedBy : []).map(String));
                 const isAll = n.staffId === 'ALL';
-                const targetIds = isAll ? activeStaffIds : [n.staffId];
-                const seenCount = targetIds.filter(id => ackIds.includes(id)).length;
-                return `<div class="px-5 py-2.5 flex items-center justify-between gap-2 text-xs"><div><span class="font-bold text-slate-900">${escapeHtml(n.date)}</span> • <span class="font-semibold text-indigo-700">${escapeHtml(n.staffName || 'All Staff')}</span> — <span class="text-slate-600">${escapeHtml(n.reason || '')}</span></div><div class="flex items-center gap-2 shrink-0"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${seenCount > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">${isAll ? `${seenCount}/${targetIds.length} Seen` : (seenCount > 0 ? 'Seen' : 'Unseen')}</span><button onclick="deleteOffDutyNotice('${n.id}')" class="p-1 text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button></div></div>`;
+                const targetIds = (isAll ? activeStaffIds : [n.staffId]).map(String);
+                const nameOfStaff = (sid) => {
+                  const found = (db.staff || []).find(s => String(s.id) === String(sid));
+                  return found ? found.name : (n.staffName || 'Staff');
+                };
+                const seenNames = targetIds.filter(id => ackSet.has(id)).map(nameOfStaff);
+                const pendingNames = targetIds.filter(id => !ackSet.has(id)).map(nameOfStaff);
+                const seenCount = seenNames.length;
+                const allSeen = targetIds.length > 0 && seenCount === targetIds.length;
+                return `
+                  <div class="px-5 py-3 text-xs space-y-2">
+                    <div class="flex items-start justify-between gap-2">
+                      <div class="min-w-0">
+                        <span class="font-bold text-slate-900">${escapeHtml(n.date)}</span> • <span class="font-semibold text-indigo-700">${escapeHtml(n.staffName || 'All Staff')}</span>${n.reason ? ` — <span class="text-slate-600">${escapeHtml(n.reason)}</span>` : ''}
+                      </div>
+                      <div class="flex items-center gap-2 shrink-0">
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${allSeen ? 'bg-emerald-100 text-emerald-800' : (seenCount > 0 ? 'bg-sky-100 text-sky-800' : 'bg-amber-100 text-amber-800')}">${isAll ? `${seenCount}/${targetIds.length} Seen` : (seenCount > 0 ? 'Seen' : 'Unseen')}</span>
+                        <button onclick="deleteOffDutyNotice('${n.id}')" class="p-1 text-slate-400 hover:text-red-600" title="Delete notice"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                      </div>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      ${seenNames.length > 0 ? `<span class="text-[10px] font-bold uppercase tracking-wide text-emerald-700 mr-0.5">Viewed:</span>` + seenNames.map(nm => `<span class="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">✓ ${escapeHtml(nm)}</span>`).join('') : ''}
+                      ${pendingNames.length > 0 ? `<span class="text-[10px] font-bold uppercase tracking-wide text-amber-700 ${seenNames.length > 0 ? 'ml-2 ' : ''}mr-0.5">Pending:</span>` + pendingNames.map(nm => `<span class="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold">${escapeHtml(nm)}</span>`).join('') : ''}
+                    </div>
+                  </div>
+                `;
               }).join('')}
             </div>
           </section>
