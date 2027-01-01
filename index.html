@@ -1,4 +1,4 @@
-```html
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1132,11 +1132,21 @@
           itemPrices: { ...(rem.settings?.itemPrices || {}), ...(loc.settings?.itemPrices || {}) },
           vyaparBankTotal: Number(rem.settings?.vyaparBankTotal || 0) > 0 ? Number(rem.settings.vyaparBankTotal) : (Number(loc.settings?.vyaparBankTotal || 0) > 0 ? Number(loc.settings.vyaparBankTotal) : DEFAULT_VYAPAR_BANK_TOTAL),
           vyaparBanks: Array.isArray(rem.settings?.vyaparBanks) && rem.settings.vyaparBanks.length > 0 ? rem.settings.vyaparBanks : (Array.isArray(loc.settings?.vyaparBanks) ? loc.settings.vyaparBanks : []),
-          gpsEnabled: rem.settings?.gpsEnabled !== undefined ? Boolean(rem.settings.gpsEnabled) : Boolean(loc.settings?.gpsEnabled),
-          storeLat: rem.settings?.storeLat ?? loc.settings?.storeLat ?? null,
-          storeLng: rem.settings?.storeLng ?? loc.settings?.storeLng ?? null,
-          gpsRadiusMeters: Number(rem.settings?.gpsRadiusMeters || loc.settings?.gpsRadiusMeters || 100),
-          gpsMode: rem.settings?.gpsMode || loc.settings?.gpsMode || 'strict'
+          ...(() => {
+            const locGpsTs = Date.parse(loc.settings?.gpsUpdatedAt || '') || 0;
+            const remGpsTs = Date.parse(rem.settings?.gpsUpdatedAt || '') || 0;
+            const useLoc = locGpsTs > remGpsTs;
+            const chosen = useLoc ? loc.settings : rem.settings;
+            const fallback = useLoc ? rem.settings : loc.settings;
+            return {
+              gpsEnabled: chosen?.gpsEnabled !== undefined ? Boolean(chosen.gpsEnabled) : Boolean(fallback?.gpsEnabled),
+              storeLat: chosen?.storeLat !== undefined && chosen?.storeLat !== null && chosen?.storeLat !== '' ? Number(chosen.storeLat) : (fallback?.storeLat ?? null),
+              storeLng: chosen?.storeLng !== undefined && chosen?.storeLng !== null && chosen?.storeLng !== '' ? Number(chosen.storeLng) : (fallback?.storeLng ?? null),
+              gpsRadiusMeters: Math.max(10, Number(chosen?.gpsRadiusMeters || fallback?.gpsRadiusMeters || 100)),
+              gpsMode: (chosen?.gpsMode || fallback?.gpsMode) === 'flag' ? 'flag' : 'strict',
+              gpsUpdatedAt: chosen?.gpsUpdatedAt || fallback?.gpsUpdatedAt || null
+            };
+          })()
         }
       };
 
@@ -1423,6 +1433,9 @@
         const bvSigList = (arr) => (Array.isArray(arr) ? arr : []).map(x => `${x?.id || ''}:${x?.type || ''}:${x?.amount || 0}:${x?.seenByStaff ? 1 : 0}:${x?.notifyPopup ? 1 : 0}`).sort().join('|');
         const remoteBvSig = bvSigList(remote.bonusValeHistory);
         const localBvSig = bvSigList(db?.bonusValeHistory);
+        const gpsSigOf = (s) => `${s?.gpsEnabled ? 1 : 0}:${s?.storeLat ?? ''}:${s?.storeLng ?? ''}:${s?.gpsRadiusMeters || 100}:${s?.gpsMode || 'strict'}:${s?.gpsUpdatedAt || ''}`;
+        const remoteGpsSig = gpsSigOf(remote.settings);
+        const localGpsSig = gpsSigOf(db?.settings);
 
         const hasRemoteChanges =
           force ||
@@ -1433,7 +1446,8 @@
           (remotePrcSig !== localPrcSig) ||
           (remoteUsrSig !== localUsrSig) ||
           (remoteOrdSig !== localOrdSig) ||
-          (remoteBvSig !== localBvSig);
+          (remoteBvSig !== localBvSig) ||
+          (remoteGpsSig !== localGpsSig);
 
         if (hasRemoteChanges) {
           if (!force && pendingCloudDirty) return false;
@@ -7280,15 +7294,16 @@
         return;
       }
 
+      const nowIso = new Date().toISOString();
       db.settings.gpsEnabled = enabled;
       db.settings.storeLat = (latRaw !== '' && latRaw !== undefined && !Number.isNaN(Number(latRaw))) ? Number(latRaw) : null;
       db.settings.storeLng = (lngRaw !== '' && lngRaw !== undefined && !Number.isNaN(Number(lngRaw))) ? Number(lngRaw) : null;
       db.settings.gpsRadiusMeters = radius;
       db.settings.gpsMode = mode;
+      db.settings.gpsUpdatedAt = nowIso;
 
       addLog('Attendance', 'GPS_SETTINGS', `GPS ${enabled ? 'ENABLED' : 'DISABLED'} | Pin: ${db.settings.storeLat ?? 'none'}, ${db.settings.storeLng ?? 'none'} | Radius: ${radius}m | Mode: ${mode}`, true);
-      saveDB();
-      showToast(enabled ? `GPS Geofence saved (${radius} m, ${mode})!` : 'GPS Geofence turned off.', 'success');
+      showToast(enabled ? `GPS Geofence saved & synced (${radius} m, ${mode})!` : 'GPS Geofence turned off & synced!', 'success');
       renderActiveTab();
     }
 
