@@ -113,8 +113,8 @@
   <script>
     const STORE_KEY = 'jr_veg_spices_store_v2';
     const SESSION_KEY = 'jr_veg_spices_session_v1';
-    const APP_VERSION = '2027.01.02.10';
-    const APP_UPDATE_NOTES = 'Connected app to external manifest.json and custom J&R Veg & Spices icons for full-screen standalone app installation.';
+    const APP_VERSION = '2027.01.02.11';
+    const APP_UPDATE_NOTES = 'Added Service Worker (sw.js) and OS/Browser background notifications with one-tap Enable Alerts button for Chat, Orders, Announcements, No Duty, Bonus/Vale, and Price Alerts.';
     const APP_LAST_VERSION_KEY = 'jr_veg_spices_last_seen_version_v1';
 
     function checkAndShowAppUpdatePopup() {
@@ -1572,6 +1572,7 @@
           try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); } catch (_) {}
           lastSyncError = '';
           updateSyncStatusUI('synced');
+          checkAndFireOsNotifications();
 
           const newDbkCount = (db.daybookEntries || []).length;
           const newStkCount = (db.stockMovements || []).length;
@@ -1671,14 +1672,215 @@
         else if (!document.hidden) backgroundPullCheck(false);
       });
       if (autoPullTimer) clearInterval(autoPullTimer);
+      let hiddenTick = 0;
       autoPullTimer = setInterval(() => {
-        if (document.hidden || !navigator.onLine) return;
+        if (!navigator.onLine) return;
+        if (document.hidden) {
+          const notifOn = typeof Notification !== 'undefined' && Notification.permission === 'granted';
+          if (!notifOn) return;
+          hiddenTick++;
+          if (hiddenTick % 2 !== 0) return; // poll every ~7s while minimized
+        } else {
+          hiddenTick = 0;
+        }
         if (pendingCloudDirty && db?.settings?.autoSync !== false && !isSyncingNow) {
           pushToCloudNow('interval_retry');
         } else {
           backgroundPullCheck(false);
         }
       }, 3500);
+      registerAppServiceWorker();
+    }
+
+    // ===== Service Worker & OS/Browser Notifications =====
+    const OS_NOTIF_KEY = 'jr_veg_spices_os_notified_v1';
+    let swRegistration = null;
+    let osNotifSeeded = false;
+    let osNotifiedKeys = new Set();
+    try {
+      const savedKeys = JSON.parse(localStorage.getItem(OS_NOTIF_KEY) || '[]');
+      if (Array.isArray(savedKeys)) osNotifiedKeys = new Set(savedKeys.slice(-200).map(String));
+    } catch (_) {}
+
+    function saveOsNotifiedKeys() {
+      try {
+        const arr = Array.from(osNotifiedKeys).slice(-200);
+        osNotifiedKeys = new Set(arr);
+        localStorage.setItem(OS_NOTIF_KEY, JSON.stringify(arr));
+      } catch (_) {}
+    }
+
+    function registerAppServiceWorker() {
+      if (!('serviceWorker' in navigator)) return;
+      if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') return;
+      navigator.serviceWorker.register('./sw.js').then((reg) => {
+        swRegistration = reg;
+      }).catch(() => {});
+      navigator.serviceWorker.addEventListener('message', (event) => {
+        const data = event.data || {};
+        if (data.type === 'JR_NOTIF_CLICK' && data.tab && currentUser) {
+          if (currentUser.role === 'admin') switchTab(data.tab);
+          else switchStaffTab(data.tab);
+        }
+      });
+    }
+
+    function getOsNotifPermission() {
+      if (typeof Notification === 'undefined') return 'unsupported';
+      return Notification.permission;
+    }
+
+    async function requestOsNotificationPermission() {
+      if (typeof Notification === 'undefined') {
+        showToast('Notifications are not supported by this browser.', 'warning');
+        return false;
+      }
+      if (Notification.permission === 'denied') {
+        showToast('Notifications are blocked. Enable them in browser/app site settings.', 'warning');
+        return false;
+      }
+      try {
+        const res = await Notification.requestPermission();
+        if (res === 'granted') {
+          showToast('Alerts enabled! You will now be notified of new messages and updates.', 'success');
+          seedCurrentAlertsAsNotified();
+          // Send a friendly confirmation notification
+          fireOsNotification('JR_TEST_' + Date.now(), 'J&R Store Alerts Enabled', 'You will receive alerts for new chats, orders, and notices.', currentUser?.role === 'admin' ? 'dashboard' : 'home', true);
+        } else {
+          showToast('Notification permission was not granted.', 'info');
+        }
+        if (currentUser?.role === 'staff') renderStaffDashboard();
+        else if (currentUser) renderApp();
+        return res === 'granted';
+      } catch (_) {
+        showToast('Could not enable notifications on this device.', 'warning');
+        return false;
+      }
+    }
+
+    function fireOsNotification(key, title, body, tabTarget = '', skipPersist = false) {
+      if (!skipPersist) {
+        if (osNotifiedKeys.has(key)) return;
+        osNotifiedKeys.add(key);
+        saveOsNotifiedKeys();
+      }
+      if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+      const opts = {
+        body: String(body || ''),
+        icon: './icon-192.png',
+        badge: './icon-192.png',
+        tag: key,
+        renotify: true,
+        vibrate: [180, 90, 180],
+        data: { tab: tabTarget }
+      };
+      try {
+        if (swRegistration && swRegistration.showNotification) {
+          swRegistration.showNotification(title, opts).catch(() => {
+            try { new Notification(title, opts); } catch (_) {}
+          });
+        } else {
+          const n = new Notification(title, opts);
+          n.onclick = () => {
+            window.focus();
+            if (tabTarget && currentUser) {
+              if (currentUser.role === 'admin') switchTab(tabTarget);
+              else switchStaffTab(tabTarget);
+            }
+            n.close();
+          };
+        }
+      } catch (_) {}
+    }
+
+    function collectPendingAlertItemsForOs() {
+      if (!currentUser) return [];
+      const items = [];
+      const uidMe = String(currentUser.id || '');
+      if (currentUser.role === 'admin') {
+        // Unread incoming chat messages
+        (db.chatMessages || []).map(normalizeChatMessage).filter(Boolean).forEach(m => {
+          if (m.senderId !== uidMe && !(m.readBy || []).includes(uidMe)) {
+            const label = m.channel === 'ALL' ? 'Group Chat' : 'Private Chat';
+            items.push({ key: `adm_chat:${m.id}`, title: `New ${label} from ${m.senderName || 'Staff'}`, body: m.text, tab: 'chat' });
+          }
+        });
+        // Order out for delivery / completed
+        (db.orders || []).forEach(o => {
+          if (o.status === 'On Delivery' && o.adminNotifiedOnDelivery === false) {
+            items.push({ key: `adm_ord_del:${o.id}`, title: `Order Out for Delivery`, body: `${o.customerName} — dispatched by ${o.dispatchedBy || 'Staff'}`, tab: 'orders' });
+          }
+          if (o.status === 'Completed' && o.adminNotifiedCompleted === false) {
+            items.push({ key: `adm_ord_done:${o.id}`, title: `Order Completed`, body: `${o.customerName} — confirmed by ${o.completedBy || 'Staff'}`, tab: 'orders' });
+          }
+        });
+      } else if (currentUser.role === 'staff' && currentUser.staffId) {
+        const sid = String(currentUser.staffId);
+        // Unread incoming chat messages
+        (db.chatMessages || []).map(normalizeChatMessage).filter(Boolean).forEach(m => {
+          const allowed = m.channel === 'ALL' || m.channel === sid;
+          if (allowed && m.senderId !== uidMe && !(m.readBy || []).includes(uidMe)) {
+            const label = m.channel === 'ALL' ? 'All Staff Chat' : 'Private Message from Admin';
+            items.push({ key: `stf_chat:${m.id}`, title: `${label}`, body: `${m.senderName || 'Admin'}: ${m.text}`, tab: 'chat' });
+          }
+        });
+        // Active unread orders
+        getUnreadOrdersForStaff(sid).forEach(o => {
+          items.push({ key: `stf_ord:${o.id}:${o.statusUpdatedAt || o.status || ''}`, title: o.wasUpdated ? 'Updated Order' : 'New Order', body: `${o.customerName} • ${o.status}`, tab: 'orders' });
+        });
+        // Announcements
+        getUnreadForcedAnnouncements(sid).forEach(a => {
+          items.push({ key: `stf_ann:${a.id}`, title: `${a.priority === 'Urgent' ? 'URGENT: ' : ''}${a.title || 'New Announcement'}`, body: a.message || '', tab: 'notices' });
+        });
+        // Off-Duty / No Duty Notices
+        getUnreadOffDutyNoticesForStaff(sid).forEach(n => {
+          items.push({ key: `stf_off:${n.id}`, title: `No Duty Notice (${n.date})`, body: n.reason || 'Please view your schedule.', tab: 'notices' });
+        });
+        // Bonus / Vale
+        getUnreadBonusValeForStaff(sid).forEach(h => {
+          items.push({ key: `stf_bv:${h.id}`, title: `New ${h.type}: ${formatPHP(h.amount)}`, body: h.note || `Recorded on ${h.date}`, tab: 'payroll' });
+        });
+        // Special Prices
+        getUnreadSpecialPriceNoticesForStaff(sid).forEach(s => {
+          items.push({ key: `stf_spr:${s.id}`, title: `Special Price: ${s.customerName || 'Customer'}`, body: s.notes || 'One-time wholesale price posted.', tab: 'prices' });
+        });
+        // Price Alerts
+        getUnreadPriceAlertsForStaff(sid).filter(p => p.notifyPopup).forEach(p => {
+          items.push({ key: `stf_prc:${p.id}:${p.priceChangedAt || ''}`, title: `Price Update: ${p.itemName}`, body: `Wholesale: ${formatPHP(p.wholesalePrice)} / Retail: ${formatPHP(p.retailPrice)}`, tab: 'prices' });
+        });
+      }
+      return items;
+    }
+
+    function seedCurrentAlertsAsNotified() {
+      collectPendingAlertItemsForOs().forEach(it => osNotifiedKeys.add(it.key));
+      osNotifSeeded = true;
+      saveOsNotifiedKeys();
+    }
+
+    function checkAndFireOsNotifications() {
+      if (!currentUser) return;
+      if (!osNotifSeeded) {
+        seedCurrentAlertsAsNotified();
+        return;
+      }
+      const items = collectPendingAlertItemsForOs();
+      const newItems = items.filter(it => !osNotifiedKeys.has(it.key));
+      if (newItems.length === 0) return;
+      const canNotify = typeof Notification !== 'undefined' && Notification.permission === 'granted';
+      newItems.slice(0, 3).forEach(it => {
+        if (canNotify) {
+          fireOsNotification(it.key, it.title, it.body, it.tab);
+        } else {
+          osNotifiedKeys.add(it.key);
+        }
+      });
+      if (!canNotify) saveOsNotifiedKeys();
+      // If more than 3 arrived at once, mark the rest as seen so we don't spam
+      if (newItems.length > 3) {
+        newItems.slice(3).forEach(it => osNotifiedKeys.add(it.key));
+        saveOsNotifiedKeys();
+      }
     }
 
     function addLog(module, action, details, immediateSync = false) {
@@ -3671,6 +3873,14 @@
             </nav>
 
             <div class="border-t border-slate-200 bg-slate-50/70 p-2.5 space-y-0.5 shrink-0">
+              <button type="button" onclick="closeNavDrawer(); requestOsNotificationPermission();"
+                class="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold text-slate-700 hover:bg-white transition">
+                <span class="flex items-center gap-3 min-w-0">
+                  <i data-lucide="${getOsNotifPermission() === 'granted' ? 'bell-ring' : 'bell-off'}" class="w-4 h-4 ${getOsNotifPermission() === 'granted' ? 'text-emerald-700' : 'text-amber-600'} shrink-0"></i>
+                  <span class="truncate">Alerts &amp; Notifications</span>
+                </span>
+                <span class="text-[10px] font-bold shrink-0 px-2 py-0.5 rounded-full ${getOsNotifPermission() === 'granted' ? 'bg-emerald-100 text-emerald-800' : (getOsNotifPermission() === 'denied' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800')}">${getOsNotifPermission() === 'granted' ? 'On' : (getOsNotifPermission() === 'denied' ? 'Blocked' : (getOsNotifPermission() === 'unsupported' ? 'N/A' : 'Enable'))}</span>
+              </button>
               <button type="button" onclick="closeNavDrawer(); syncTwoWayNow(true);"
                 class="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold text-slate-700 hover:bg-white transition">
                 <span class="flex items-center gap-3 min-w-0">
@@ -3756,6 +3966,7 @@
                 </div>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
+                ${getOsNotifPermission() === 'default' ? `<button type="button" onclick="requestOsNotificationPermission()" title="Enable Alerts" class="px-2.5 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-black inline-flex items-center gap-1 transition"><i data-lucide="bell-ring" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">Enable Alerts</span></button>` : ''}
                 <button type="button" onclick="switchTab('chat')" title="Store Chatbox"
                   class="relative p-2 rounded-xl text-slate-600 hover:bg-slate-100 transition ${activeTab === 'chat' ? 'bg-emerald-50 text-emerald-700' : ''}">
                   <i data-lucide="message-square" class="w-4 h-4"></i>
@@ -6087,6 +6298,7 @@
                 </div>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
+                ${getOsNotifPermission() === 'default' ? `<button type="button" onclick="requestOsNotificationPermission()" title="Enable Alerts" class="px-2.5 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-black inline-flex items-center gap-1 transition"><i data-lucide="bell-ring" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">Enable Alerts</span></button>` : ''}
                 <button type="button" onclick="switchStaffTab('chat')" title="Store Chat"
                   class="relative p-2 rounded-xl text-slate-600 hover:bg-slate-100 transition ${staffActiveTab === 'chat' ? 'bg-emerald-50 text-emerald-700' : ''}">
                   <i data-lucide="message-square" class="w-4 h-4"></i>
