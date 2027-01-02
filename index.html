@@ -8,8 +8,10 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="J&amp;R Store" />
-  <meta name="theme-color" content="#065f46" />
-  <link rel="manifest" href='data:application/manifest+json,{"name":"J%26R Vegetables %26 Spices Store","short_name":"J%26R Store","display":"fullscreen","start_url":".","background_color":"%23064e3b","theme_color":"%23065f46"}' />
+  <meta name="theme-color" content="#0a5e46" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png" />
   <title>J&amp;R Vegetables and Spices Store</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
@@ -111,8 +113,8 @@
   <script>
     const STORE_KEY = 'jr_veg_spices_store_v2';
     const SESSION_KEY = 'jr_veg_spices_session_v1';
-    const APP_VERSION = '2027.01.02.9';
-    const APP_UPDATE_NOTES = 'Added smooth slide-in/out drawer animations, staggered menu item glide, tap highlight feedback, and smooth page slide transitions when switching tabs.';
+    const APP_VERSION = '2027.01.02.10';
+    const APP_UPDATE_NOTES = 'Connected app to external manifest.json and custom J&R Veg & Spices icons for full-screen standalone app installation.';
     const APP_LAST_VERSION_KEY = 'jr_veg_spices_last_seen_version_v1';
 
     function checkAndShowAppUpdatePopup() {
