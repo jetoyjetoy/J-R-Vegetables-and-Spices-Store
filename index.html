@@ -113,8 +113,8 @@
   <script>
     const STORE_KEY = 'jr_veg_spices_store_v2';
     const SESSION_KEY = 'jr_veg_spices_session_v1';
-    const APP_VERSION = '2027.01.02.14';
-    const APP_UPDATE_NOTES = 'Added a live Order Items Demand vs. Available Stock dashboard inside the Orders tab showing Total Ordered, Stock On Hand, and Available Left per item.';
+    const APP_VERSION = '2027.01.02.15';
+    const APP_UPDATE_NOTES = 'Simplified Orders summary dashboard to cleanly show Order Qty by Item only (removed stock/left columns).';
     const APP_LAST_VERSION_KEY = 'jr_veg_spices_last_seen_version_v1';
 
     function checkAndShowAppUpdatePopup() {
@@ -9413,10 +9413,6 @@
     let showOrderDemandDash = true;
 
     function buildOrderDemandDashboardHtml(ordersList) {
-      const stockList = getStockSummary();
-      const stockMap = new Map();
-      stockList.forEach(s => stockMap.set(String(s.item || '').trim().toLowerCase(), s));
-
       const agg = new Map();
       let grandBags = 0;
       let grandKg = 0;
@@ -9431,15 +9427,12 @@
           if (!name || qty <= 0) return;
           const key = name.toLowerCase();
           if (!agg.has(key)) {
-            const st = stockMap.get(key);
             agg.set(key, {
               name,
               orderedBags: 0,
               orderedKg: 0,
               otherUnits: {},
-              orderCount: 0,
-              stockBags: st ? Number(st.remainingBags || 0) : null,
-              stockKg: st ? Number(st.remainingKg || 0) : null
+              orderCount: 0
             });
           }
           const rec = agg.get(key);
@@ -9475,58 +9468,15 @@
         return parts.length > 0 ? parts.join(' • ') : '0';
       };
 
-      let shortCount = 0;
-      let lowCount = 0;
-      const cardsHtml = rows.map(r => {
-        const leftBags = r.stockBags !== null ? (r.stockBags - r.orderedBags) : null;
-        const leftKg = r.stockKg !== null ? (r.stockKg - r.orderedKg) : null;
-        const isShort = (r.orderedBags > 0 && leftBags !== null && leftBags < 0) || (r.orderedKg > 0 && leftKg !== null && leftKg < 0);
-        const isLow = !isShort && ((r.orderedBags > 0 && leftBags !== null && leftBags <= 5) || (r.orderedKg > 0 && leftKg !== null && leftKg <= 10));
-        if (isShort) shortCount++;
-        else if (isLow) lowCount++;
-
-        const badgeCls = isShort
-          ? 'bg-rose-100 text-rose-700 border-rose-200'
-          : (isLow ? 'bg-amber-100 text-amber-800 border-amber-200' : 'bg-emerald-100 text-emerald-800 border-emerald-200');
-        const badgeText = isShort ? 'Short!' : (isLow ? 'Low Left' : (r.stockBags === null ? 'No Stock' : 'OK'));
-        const cardBorder = isShort ? 'border-rose-300 bg-rose-50/40' : (isLow ? 'border-amber-300 bg-amber-50/30' : 'border-slate-200 bg-white');
-
-        const stockParts = [];
-        if (r.stockBags !== null && (r.stockBags !== 0 || r.orderedBags > 0)) stockParts.push(`${fmtNum(r.stockBags)} bag${Math.abs(r.stockBags) === 1 ? '' : 's'}`);
-        if (r.stockKg !== null && (r.stockKg !== 0 || r.orderedKg > 0)) stockParts.push(`${fmtNum(r.stockKg)} kg`);
-        const stockText = stockParts.length > 0 ? stockParts.join(' • ') : (r.stockBags === null ? 'Not tracked' : '0');
-
-        const leftParts = [];
-        if (r.orderedBags > 0 && leftBags !== null) leftParts.push(`${fmtNum(leftBags)} bag${Math.abs(leftBags) === 1 ? '' : 's'}`);
-        if (r.orderedKg > 0 && leftKg !== null) leftParts.push(`${fmtNum(leftKg)} kg`);
-        const leftText = leftParts.length > 0 ? leftParts.join(' • ') : (r.stockBags !== null ? fmtQtyPair(r.stockBags, r.stockKg) : '—');
-
-        return `
-          <div class="rounded-xl border ${cardBorder} p-3 space-y-2 transition hover:shadow-sm">
-            <div class="flex items-start justify-between gap-2">
-              <div class="min-w-0">
-                <p class="font-extrabold text-sm text-slate-900 truncate">${escapeHtml(r.name)}</p>
-                <p class="text-[10px] font-bold text-slate-400">${r.orderCount} active order${r.orderCount === 1 ? '' : 's'}</p>
-              </div>
-              <span class="px-2 py-0.5 rounded-full border text-[10px] font-black shrink-0 ${badgeCls}">${badgeText}</span>
-            </div>
-            <div class="grid grid-cols-3 gap-1.5 text-[11px] pt-1 border-t border-slate-100">
-              <div>
-                <p class="text-[9px] font-bold uppercase text-slate-400">Stock</p>
-                <p class="font-bold text-slate-700 leading-tight">${escapeHtml(stockText)}</p>
-              </div>
-              <div>
-                <p class="text-[9px] font-bold uppercase text-indigo-500">Ordered</p>
-                <p class="font-black text-indigo-700 leading-tight">${escapeHtml(fmtQtyPair(r.orderedBags, r.orderedKg, r.otherUnits))}</p>
-              </div>
-              <div class="text-right">
-                <p class="text-[9px] font-bold uppercase ${isShort ? 'text-rose-600' : (isLow ? 'text-amber-700' : 'text-emerald-700')}">Left</p>
-                <p class="font-black ${isShort ? 'text-rose-700' : (isLow ? 'text-amber-700' : 'text-emerald-700')} leading-tight">${escapeHtml(leftText)}</p>
-              </div>
-            </div>
+      const cardsHtml = rows.map(r => `
+        <div class="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-emerald-50/50 transition">
+          <div class="min-w-0">
+            <p class="font-extrabold text-sm text-slate-900 truncate">${escapeHtml(r.name)}</p>
+            <p class="text-[10px] font-bold text-slate-400">${r.orderCount} active order${r.orderCount === 1 ? '' : 's'}</p>
           </div>
-        `;
-      }).join('');
+          <span class="px-3 py-1 rounded-full bg-emerald-700 text-white text-xs font-black shrink-0">${escapeHtml(fmtQtyPair(r.orderedBags, r.orderedKg, r.otherUnits))}</span>
+        </div>
+      `).join('');
 
       return `
         <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -9536,12 +9486,10 @@
                 <i data-lucide="boxes" class="w-4 h-4"></i>
               </div>
               <div>
-                <h3 class="text-sm font-extrabold text-slate-900">Order Qty by Item vs. Available Stock</h3>
+                <h3 class="text-sm font-extrabold text-slate-900">Order Qty by Item</h3>
                 <p class="text-[11px] text-slate-500">
                   <strong>${rows.length}</strong> item${rows.length === 1 ? '' : 's'} •
-                  <strong class="text-indigo-700">${fmtNum(grandBags)} bag${grandBags === 1 ? '' : 's'}</strong>${grandKg > 0 ? ` • <strong class="text-indigo-700">${fmtNum(grandKg)} kg</strong>` : ''}${grandOther > 0 ? ` • <strong class="text-indigo-700">${fmtNum(grandOther)} other</strong>` : ''} ordered
-                  ${shortCount > 0 ? ` • <span class="font-black text-rose-600">${shortCount} Short!</span>` : ''}
-                  ${lowCount > 0 ? ` • <span class="font-black text-amber-600">${lowCount} Low</span>` : ''}
+                  <strong class="text-emerald-700">${fmtNum(grandBags)} bag${grandBags === 1 ? '' : 's'}</strong>${grandKg > 0 ? ` • <strong class="text-emerald-700">${fmtNum(grandKg)} kg</strong>` : ''}${grandOther > 0 ? ` • <strong class="text-emerald-700">${fmtNum(grandOther)} other</strong>` : ''} total ordered
                 </p>
               </div>
             </div>
