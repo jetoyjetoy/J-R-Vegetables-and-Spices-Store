@@ -113,8 +113,8 @@
   <script>
     const STORE_KEY = 'jr_veg_spices_store_v2';
     const SESSION_KEY = 'jr_veg_spices_session_v1';
-    const APP_VERSION = '2027.01.02.11';
-    const APP_UPDATE_NOTES = 'Added Service Worker (sw.js) and OS/Browser background notifications with one-tap Enable Alerts button for Chat, Orders, Announcements, No Duty, Bonus/Vale, and Price Alerts.';
+    const APP_VERSION = '2027.01.02.12';
+    const APP_UPDATE_NOTES = 'Added live unread count badge on the installed app icon (App Badging API) and browser tab title for new chats, orders, and notices.';
     const APP_LAST_VERSION_KEY = 'jr_veg_spices_last_seen_version_v1';
 
     function checkAndShowAppUpdatePopup() {
@@ -1881,6 +1881,48 @@
         newItems.slice(3).forEach(it => osNotifiedKeys.add(it.key));
         saveOsNotifiedKeys();
       }
+      updateAppIconBadge();
+    }
+
+    const BASE_DOC_TITLE = 'J&R Vegetables & Spices Store — Management App';
+
+    function getTotalUnreadBadgeCount() {
+      if (!currentUser) return 0;
+      if (currentUser.role === 'admin') {
+        const chat = getChatUnreadCountForAdmin();
+        const delAlerts = (db.orders || []).filter(o => o.status === 'On Delivery' && o.adminNotifiedOnDelivery === false).length;
+        const doneAlerts = (db.orders || []).filter(o => o.status === 'Completed' && o.adminNotifiedCompleted === false).length;
+        const pendWd = (db.withdrawalRequests || []).filter(r => r.status === 'Pending').length;
+        const pendAbs = (db.absentRequests || []).filter(r => r.status === 'Pending').length;
+        const pendDbk = (db.daybookEntries || []).filter(d => (d.status || 'Approved') === 'Pending').length;
+        return chat + delAlerts + doneAlerts + pendWd + pendAbs + pendDbk;
+      } else if (currentUser.role === 'staff' && currentUser.staffId) {
+        const sid = String(currentUser.staffId);
+        const chat = getChatUnreadCountForStaff(sid);
+        const anns = getUnreadForcedAnnouncements(sid).length;
+        const offs = getUnreadOffDutyNoticesForStaff(sid).length;
+        const ords = getUnreadOrdersForStaff(sid).length;
+        const bvs = getUnreadBonusValeForStaff(sid).length;
+        const sprs = getUnreadSpecialPriceNoticesForStaff(sid).length;
+        const prcs = getUnreadPriceAlertsForStaff(sid).filter(p => p.notifyPopup).length;
+        return chat + anns + offs + ords + bvs + sprs + prcs;
+      }
+      return 0;
+    }
+
+    function updateAppIconBadge(forceCount = null) {
+      const count = forceCount !== null ? Number(forceCount) : getTotalUnreadBadgeCount();
+      const cleanCount = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+      try {
+        document.title = cleanCount > 0 ? `(${cleanCount}) ${BASE_DOC_TITLE}` : BASE_DOC_TITLE;
+      } catch (_) {}
+      try {
+        if (cleanCount > 0 && typeof navigator.setAppBadge === 'function') {
+          navigator.setAppBadge(cleanCount).catch(() => {});
+        } else if (cleanCount === 0 && typeof navigator.clearAppBadge === 'function') {
+          navigator.clearAppBadge().catch(() => {});
+        }
+      } catch (_) {}
     }
 
     function addLog(module, action, details, immediateSync = false) {
@@ -3643,6 +3685,7 @@
       if (currentUser) addLog('Auth', 'LOGOUT', `${currentUser.name} logged out.`);
       clearSessionState();
       currentUser = null;
+      updateAppIconBadge(0);
       renderLogin();
     }
 
@@ -3996,6 +4039,7 @@
         </div>
       `;
       renderActiveTab();
+      updateAppIconBadge();
       updateSyncStatusUI(db.settings?.cloudSyncUrl ? (syncState === 'syncing' ? 'syncing' : (db.settings?.lastSync ? 'synced' : 'idle')) : 'offline');
       if (window.lucide) lucide.createIcons();
     }
@@ -7134,6 +7178,7 @@
         </div>
       `;
       recalcDaybookForm('sdbk');
+      updateAppIconBadge();
       updateSyncStatusUI(db.settings?.cloudSyncUrl ? (syncState === 'syncing' ? 'syncing' : (db.settings?.lastSync ? 'synced' : 'idle')) : 'offline');
       if (window.lucide) lucide.createIcons();
       setTimeout(() => maybeShowForcedAnnouncementModal(staff.id), 120);
