@@ -113,8 +113,8 @@
   <script>
     const STORE_KEY = 'jr_veg_spices_store_v2';
     const SESSION_KEY = 'jr_veg_spices_session_v1';
-    const APP_VERSION = '2027.01.02.12';
-    const APP_UPDATE_NOTES = 'Added live unread count badge on the installed app icon (App Badging API) and browser tab title for new chats, orders, and notices.';
+    const APP_VERSION = '2027.01.02.13';
+    const APP_UPDATE_NOTES = 'Upgraded Order item picker to a searchable type-to-filter box with saved price hints, custom item support, clear button, and auto-focus when adding a new item.';
     const APP_LAST_VERSION_KEY = 'jr_veg_spices_last_seen_version_v1';
 
     function checkAndShowAppUpdatePopup() {
@@ -8836,23 +8836,26 @@
       if (!wrap) return;
       const catalog = getOrderItemCatalog();
       wrap.innerHTML = modalOrderItems.map((row, idx) => {
-        const isCustom = row.isCustom || (row.name && !catalog.includes(row.name));
         const sub = Number(row.qty || 0) * Number(row.unitPrice || 0);
         return `
           <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
             <div class="flex items-center gap-2">
-              <select onchange="onOrderItemSelect(${idx}, this.value)" class="flex-1 px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-sm font-semibold">
-                <option value="">-- Select item --</option>
-                ${catalog.map(name => `<option value="${escapeHtml(name)}" ${(!isCustom && row.name === name) ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}
-                <option value="__CUSTOM__" ${isCustom ? 'selected' : ''}>+ Custom Item...</option>
-              </select>
+              <div class="relative flex-1 min-w-0">
+                <i data-lucide="search" class="w-4 h-4 text-slate-400 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2"></i>
+                <input id="ord-item-search-${idx}" type="text" autocomplete="off"
+                  value="${escapeHtml(row.name || '')}"
+                  onfocus="openOrderItemDropdown(${idx}, this.value)"
+                  oninput="onOrderItemSearchInput(${idx}, this.value)"
+                  onblur="setTimeout(() => closeOrderItemDropdown(${idx}), 140)"
+                  placeholder="Type to search or enter custom item..."
+                  class="w-full pl-8 pr-8 py-2 rounded-lg border border-slate-200 bg-white text-sm font-semibold outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100" />
+                ${row.name ? `<button type="button" onmousedown="event.preventDefault(); clearOrderItemSearch(${idx})" title="Clear item" class="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>` : ''}
+                <div id="ord-item-dd-${idx}" class="hidden absolute left-0 right-0 top-full mt-1 z-40 bg-white border border-slate-200 rounded-xl shadow-xl max-h-52 overflow-y-auto divide-y divide-slate-100"></div>
+              </div>
               <button type="button" onclick="removeOrderItemRow(${idx})" class="p-2 rounded-lg text-rose-500 hover:bg-rose-50 shrink-0" title="Remove item">
                 <i data-lucide="trash-2" class="w-4 h-4"></i>
               </button>
             </div>
-            ${isCustom ? `
-              <input type="text" value="${escapeHtml(row.name || '')}" oninput="modalOrderItems[${idx}].name = this.value" placeholder="Type custom item name" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-sm font-semibold" />
-            ` : ''}
             <div class="grid grid-cols-12 gap-2 items-center">
               <div class="col-span-3">
                 <label class="text-[10px] font-bold uppercase text-slate-400">Qty</label>
@@ -8882,7 +8885,71 @@
 
     function addOrderItemRow() {
       modalOrderItems.push({ name: '', qty: 1, unit: 'bag', unitPrice: '', isCustom: false });
+      const newIdx = modalOrderItems.length - 1;
       renderOrderItemsBuilder();
+      setTimeout(() => {
+        const inp = document.getElementById(`ord-item-search-${newIdx}`);
+        if (inp) {
+          inp.focus();
+          openOrderItemDropdown(newIdx, '');
+        }
+      }, 30);
+    }
+
+    function openOrderItemDropdown(idx, query = '') {
+      const dd = document.getElementById(`ord-item-dd-${idx}`);
+      if (!dd) return;
+      const catalog = getOrderItemCatalog();
+      const q = String(query || '').trim().toLowerCase();
+      const matches = q ? catalog.filter(n => String(n).toLowerCase().includes(q)) : catalog;
+      const exactMatch = q && catalog.some(n => String(n).toLowerCase() === q);
+      let html = '';
+      if (matches.length > 0) {
+        html += matches.slice(0, 40).map(name => {
+          const savedPrice = db.settings?.itemPrices?.[name];
+          const priceTxt = (savedPrice !== undefined && Number(savedPrice) > 0) ? `<span class="text-[11px] font-bold text-emerald-700 shrink-0">${formatPHP(savedPrice)}</span>` : '';
+          const safeName = escapeHtml(name).replace(/'/g, '&#39;');
+          return `<button type="button" onmousedown="event.preventDefault(); onOrderItemSelect(${idx}, '${safeName}')" class="w-full px-3 py-2 text-left text-sm font-semibold text-slate-800 hover:bg-emerald-50 flex items-center justify-between gap-2 transition"><span class="truncate">${escapeHtml(name)}</span>${priceTxt}</button>`;
+        }).join('');
+      }
+      if (q && !exactMatch) {
+        const rawTrim = String(query || '').trim();
+        const safeCustom = escapeHtml(rawTrim).replace(/'/g, '&#39;');
+        html += `<button type="button" onmousedown="event.preventDefault(); onOrderItemSelect(${idx}, '${safeCustom}', true)" class="w-full px-3 py-2 text-left text-xs font-bold text-indigo-700 bg-indigo-50/70 hover:bg-indigo-100 flex items-center gap-1.5 transition"><i data-lucide="plus-circle" class="w-3.5 h-3.5"></i> Use custom item: "${escapeHtml(rawTrim)}"</button>`;
+      }
+      if (!html) {
+        html = `<p class="px-3 py-3 text-xs text-slate-400 text-center">No matching items found.</p>`;
+      }
+      dd.innerHTML = html;
+      dd.classList.remove('hidden');
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function closeOrderItemDropdown(idx) {
+      const dd = document.getElementById(`ord-item-dd-${idx}`);
+      if (dd) dd.classList.add('hidden');
+    }
+
+    function onOrderItemSearchInput(idx, val) {
+      if (!modalOrderItems[idx]) return;
+      modalOrderItems[idx].name = val;
+      const catalog = getOrderItemCatalog();
+      modalOrderItems[idx].isCustom = Boolean(val.trim() && !catalog.includes(val.trim()));
+      openOrderItemDropdown(idx, val);
+    }
+
+    function clearOrderItemSearch(idx) {
+      if (!modalOrderItems[idx]) return;
+      modalOrderItems[idx].name = '';
+      modalOrderItems[idx].isCustom = false;
+      renderOrderItemsBuilder();
+      setTimeout(() => {
+        const inp = document.getElementById(`ord-item-search-${idx}`);
+        if (inp) {
+          inp.focus();
+          openOrderItemDropdown(idx, '');
+        }
+      }, 20);
     }
 
     function removeOrderItemRow(idx) {
@@ -8893,15 +8960,14 @@
       renderOrderItemsBuilder();
     }
 
-    function onOrderItemSelect(idx, val) {
+    function onOrderItemSelect(idx, val, forceCustom = false) {
       if (!modalOrderItems[idx]) return;
-      if (val === '__CUSTOM__') {
-        modalOrderItems[idx].isCustom = true;
-        modalOrderItems[idx].name = '';
-      } else {
-        modalOrderItems[idx].isCustom = false;
-        modalOrderItems[idx].name = val;
-        const savedPrice = db.settings?.itemPrices?.[val];
+      closeOrderItemDropdown(idx);
+      const cleanVal = String(val || '').trim();
+      modalOrderItems[idx].isCustom = Boolean(forceCustom);
+      modalOrderItems[idx].name = cleanVal;
+      if (!forceCustom) {
+        const savedPrice = db.settings?.itemPrices?.[cleanVal];
         if (savedPrice !== undefined && Number(savedPrice) > 0) {
           modalOrderItems[idx].unitPrice = Number(savedPrice);
         }
