@@ -25,6 +25,35 @@
     ::-webkit-scrollbar-track { background: #f1f5f9; }
     ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
     ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    #nav-drawer-backdrop {
+      transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    #nav-drawer-panel {
+      transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+      will-change: transform;
+    }
+    .drawer-nav-item {
+      opacity: 0;
+      transform: translateX(-16px);
+      transition: opacity 220ms ease, transform 280ms cubic-bezier(0.22, 1, 0.36, 1), background-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
+    }
+    #nav-drawer-backdrop.is-open .drawer-nav-item {
+      opacity: 1;
+      transform: translateX(0);
+    }
+    #nav-drawer-backdrop.is-open .drawer-nav-item:hover {
+      transform: translateX(4px);
+    }
+    #nav-drawer-backdrop.is-open .drawer-nav-item:active {
+      transform: translateX(2px) scale(0.985);
+    }
+    @keyframes jrTabSlideIn {
+      from { opacity: 0; transform: translateX(14px); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+    .jr-tab-slide-in {
+      animation: jrTabSlideIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
     @media print {
       body * { visibility: hidden; }
       #printable-payslip, #printable-payslip * { visibility: visible; }
@@ -82,8 +111,8 @@
   <script>
     const STORE_KEY = 'jr_veg_spices_store_v2';
     const SESSION_KEY = 'jr_veg_spices_session_v1';
-    const APP_VERSION = '2027.01.02.7';
-    const APP_UPDATE_NOTES = 'Added Seen and Pending staff name badges under every Off-Duty / No Duty Notice so Admin can immediately see who has already viewed it.';
+    const APP_VERSION = '2027.01.02.9';
+    const APP_UPDATE_NOTES = 'Added smooth slide-in/out drawer animations, staggered menu item glide, tap highlight feedback, and smooth page slide transitions when switching tabs.';
     const APP_LAST_VERSION_KEY = 'jr_veg_spices_last_seen_version_v1';
 
     function checkAndShowAppUpdatePopup() {
@@ -3543,6 +3572,141 @@
       setTimeout(maybeShowAdminCompletedOrderAlert, 180);
     }
 
+    let navDrawerOpen = false;
+
+    function openNavDrawer() {
+      navDrawerOpen = true;
+      const bd = document.getElementById('nav-drawer-backdrop');
+      const panel = document.getElementById('nav-drawer-panel');
+      if (bd) {
+        bd.classList.remove('hidden');
+        bd.classList.remove('is-open');
+        // Force reflow so staggered slide-in replays cleanly every time
+        void bd.offsetWidth;
+        requestAnimationFrame(() => {
+          bd.classList.remove('opacity-0');
+          bd.classList.add('opacity-100', 'is-open');
+          if (panel) panel.classList.remove('-translate-x-full');
+        });
+      }
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function closeNavDrawer() {
+      navDrawerOpen = false;
+      const bd = document.getElementById('nav-drawer-backdrop');
+      const panel = document.getElementById('nav-drawer-panel');
+      if (panel) panel.classList.add('-translate-x-full');
+      if (bd) {
+        bd.classList.remove('opacity-100', 'is-open');
+        bd.classList.add('opacity-0');
+        setTimeout(() => {
+          if (!navDrawerOpen && bd) bd.classList.add('hidden');
+        }, 300);
+      }
+    }
+
+    function selectNavDrawerItem(btnEl, fnName, tabId) {
+      if (btnEl) {
+        document.querySelectorAll('#nav-drawer-panel .drawer-nav-item').forEach(el => {
+          el.classList.remove('bg-emerald-50', 'text-emerald-800', 'border-l-4', 'border-emerald-600', 'font-bold', 'shadow-sm');
+          el.classList.add('text-slate-700');
+        });
+        btnEl.classList.remove('text-slate-700');
+        btnEl.classList.add('bg-emerald-50', 'text-emerald-800', 'border-l-4', 'border-emerald-600', 'font-bold', 'shadow-sm');
+      }
+      setTimeout(() => {
+        closeNavDrawer();
+      }, 90);
+      setTimeout(() => {
+        if (fnName === 'switchTab') switchTab(tabId);
+        else if (fnName === 'switchStaffTab') switchStaffTab(tabId);
+      }, 220);
+    }
+
+    function buildSlideOverDrawerHtml({ portalLabel, userName, userSub, avatarHtml, items, onSelectFn, showChangePassword }) {
+      const syncDotCls = !db.settings?.cloudSyncUrl
+        ? 'bg-slate-400'
+        : (syncState === 'syncing' ? 'bg-amber-400 animate-pulse' : (pendingCloudDirty ? 'bg-amber-500' : 'bg-emerald-500'));
+      const syncLabel = !db.settings?.cloudSyncUrl
+        ? 'Offline Mode'
+        : (syncState === 'syncing' ? 'Syncing now...' : (pendingCloudDirty ? 'Pending upload' : 'Synced'));
+      return `
+        <div id="nav-drawer-backdrop" onclick="if(event.target===this) closeNavDrawer();"
+          class="hidden fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[1px] opacity-0">
+          <aside id="nav-drawer-panel"
+            class="fixed top-0 left-0 bottom-0 w-72 max-w-[84vw] bg-white shadow-2xl flex flex-col transform -translate-x-full">
+            <div class="bg-gradient-to-br from-emerald-700 to-emerald-900 text-white px-5 pt-6 pb-5 shrink-0 relative">
+              <button type="button" onclick="closeNavDrawer()" title="Close menu"
+                class="absolute top-3.5 right-3.5 p-1.5 rounded-xl bg-white/15 hover:bg-white/25 transition">
+                <i data-lucide="x" class="w-4 h-4"></i>
+              </button>
+              <div class="flex items-center gap-3 pr-8">
+                ${avatarHtml}
+                <div class="min-w-0">
+                  <p class="font-extrabold text-sm leading-tight truncate">J&amp;R Veg &amp; Spices Store</p>
+                  <p class="text-xs text-emerald-100 truncate mt-0.5">${escapeHtml(userName)}</p>
+                  <p class="text-[10px] font-bold uppercase tracking-wider text-emerald-200/90 mt-0.5">${escapeHtml(userSub || portalLabel)}</p>
+                </div>
+              </div>
+              <div class="mt-3 flex items-center justify-between text-[10px] text-emerald-100/90">
+                <span class="px-2 py-0.5 rounded-full bg-white/15 font-bold">${escapeHtml(portalLabel)}</span>
+                <span class="font-mono opacity-80">v${escapeHtml(APP_VERSION)}</span>
+              </div>
+            </div>
+
+            <nav class="flex-1 min-h-0 overflow-y-auto py-2 px-2.5 space-y-0.5 bg-white">
+              ${items.map((n, idx) => `
+                <button type="button" style="transition-delay: ${Math.min(idx * 28, 280)}ms;" onclick="selectNavDrawerItem(this, '${onSelectFn}', '${n.id}')"
+                  class="drawer-nav-item w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold ${n.active ? 'bg-emerald-50 text-emerald-800 border-l-4 border-emerald-600 font-bold shadow-sm' : 'text-slate-700 hover:bg-slate-100'}">
+                  <span class="flex items-center gap-3 min-w-0">
+                    <i data-lucide="${n.icon}" class="w-4 h-4 shrink-0 ${n.active ? 'text-emerald-700' : 'text-slate-400'}"></i>
+                    <span class="truncate">${escapeHtml(n.label)}</span>
+                  </span>
+                  ${n.badge > 0 ? `<span class="min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-black bg-rose-600 text-white flex items-center justify-center shrink-0">${n.badge}</span>` : ''}
+                </button>
+              `).join('')}
+            </nav>
+
+            <div class="border-t border-slate-200 bg-slate-50/70 p-2.5 space-y-0.5 shrink-0">
+              <button type="button" onclick="closeNavDrawer(); syncTwoWayNow(true);"
+                class="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold text-slate-700 hover:bg-white transition">
+                <span class="flex items-center gap-3 min-w-0">
+                  <i data-lucide="refresh-cw" class="w-4 h-4 text-emerald-700 shrink-0"></i>
+                  <span class="truncate">Sync &amp; Refresh</span>
+                </span>
+                <span class="flex items-center gap-1.5 shrink-0">
+                  <span class="text-[10px] font-bold text-slate-500">${escapeHtml(syncLabel)}</span>
+                  <span class="w-2 h-2 rounded-full ${syncDotCls}"></span>
+                </span>
+              </button>
+              <button type="button" data-fs-btn onclick="closeNavDrawer(); toggleFullscreen();"
+                class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold text-slate-700 hover:bg-white transition">
+                <i data-lucide="maximize-2" class="w-4 h-4 text-slate-500 shrink-0"></i>
+                <span data-fs-label>Full Screen</span>
+              </button>
+              ${showChangePassword ? `
+              <button type="button" onclick="closeNavDrawer(); openChangeAdminPasswordModal();"
+                class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold text-slate-700 hover:bg-white transition">
+                <i data-lucide="key-round" class="w-4 h-4 text-slate-500 shrink-0"></i>
+                <span>Change Password</span>
+              </button>
+              ` : ''}
+              <button type="button" onclick="closeNavDrawer(); logout();"
+                class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold text-rose-700 hover:bg-rose-50 transition">
+                <i data-lucide="log-out" class="w-4 h-4 text-rose-600 shrink-0"></i>
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </aside>
+        </div>
+      `;
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && navDrawerOpen) closeNavDrawer();
+    });
+
     function renderApp() {
       if (!currentUser) return renderLogin();
       if (currentUser.role === 'staff') return renderStaffDashboard();
@@ -3567,49 +3731,55 @@
         { id: 'backup', label: 'Backup & Sync', shortLabel: 'Sync', icon: 'cloud-upload' }
       ];
 
+      const activeNavObj = navItems.find(n => n.id === activeTab) || navItems[0];
+      const adminTotalBadges = navItems.reduce((sum, n) => sum + (n.id === 'dashboard' ? 0 : (n.badge || 0)), 0);
+      const adminDrawerItems = navItems.map(n => ({ ...n, active: activeTab === n.id }));
+
       document.getElementById('app').innerHTML = `
-        <div class="flex-1 flex flex-col lg:flex-row min-h-screen">
-          <aside class="hidden lg:flex lg:flex-col lg:w-64 bg-emerald-950 text-white shrink-0 sticky top-0 h-[100dvh]">
-            <div class="p-5 border-b border-emerald-900 flex items-center gap-3">
-              <div class="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center"><i data-lucide="sprout" class="w-6 h-6 text-emerald-300"></i></div>
-              <div class="min-w-0"><h1 class="font-extrabold text-sm leading-tight truncate">J&amp;R Veg &amp; Spices</h1><p class="text-[11px] text-emerald-300 truncate">Admin Portal</p></div>
-            </div>
-            <nav class="flex-1 min-h-0 p-3 space-y-1 overflow-y-auto">
-              ${navItems.map(n => `
-                <button onclick="switchTab('${n.id}')" class="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${activeTab === n.id ? 'bg-emerald-600 text-white shadow' : 'text-emerald-100/80 hover:bg-emerald-900 hover:text-white'}">
-                  <div class="flex items-center gap-3"><i data-lucide="${n.icon}" class="w-4 h-4 shrink-0"></i><span>${n.label}</span></div>
-                  ${n.badge > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-amber-950">${n.badge}</span>` : ''}
+        <div class="flex-1 flex flex-col min-h-screen bg-slate-100">
+          <header class="sticky top-0 z-30 bg-white border-b border-slate-200 shadow-sm px-3 sm:px-5 py-2.5">
+            <div class="max-w-7xl mx-auto flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <button type="button" onclick="openNavDrawer()" title="Open menu"
+                  class="relative p-2 rounded-xl text-slate-700 hover:bg-slate-100 active:bg-slate-200 transition shrink-0">
+                  <i data-lucide="menu" class="w-5 h-5"></i>
+                  ${adminTotalBadges > 0 ? `<span class="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-rose-600 ring-2 ring-white"></span>` : ''}
                 </button>
-              `).join('')}
-            </nav>
-            <div class="p-4 border-t border-emerald-900 space-y-2">
-              <div class="text-xs px-1"><p class="font-bold truncate">${escapeHtml(currentUser.name)}</p><p class="text-[10px] text-emerald-300 uppercase">Owner / Admin</p></div>
-              <button onclick="openChangeAdminPasswordModal()" class="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-xs font-semibold transition"><i data-lucide="key-round" class="w-3.5 h-3.5"></i> Change Password</button>
-              <button type="button" data-fs-btn onclick="toggleFullscreen()" title="Enter Full Screen" class="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-xs font-semibold transition">
-                <i data-lucide="maximize-2" class="w-3.5 h-3.5"></i> <span data-fs-label>Full Screen</span>
-              </button>
-              <button onclick="logout()" class="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-emerald-900 hover:bg-red-600 text-xs font-semibold transition"><i data-lucide="log-out" class="w-3.5 h-3.5"></i> Sign Out</button>
-            </div>
-          </aside>
-          <div class="flex-1 flex flex-col min-w-0 pb-20 lg:pb-8">
-            <header class="lg:hidden sticky top-0 z-20 bg-emerald-900 text-white px-4 py-3 flex items-center justify-between shadow">
-              <div class="flex items-center gap-2"><i data-lucide="sprout" class="w-5 h-5 text-emerald-300"></i><span class="font-bold text-sm">J&amp;R Veg &amp; Spices</span></div>
-              <div class="flex items-center gap-1.5">
-                <button onclick="openChangeAdminPasswordModal()" title="Change Admin Password" class="p-2 rounded-lg bg-emerald-800 hover:bg-emerald-700"><i data-lucide="key-round" class="w-4 h-4"></i></button>
-                <button type="button" data-fs-btn onclick="toggleFullscreen()" title="Enter Full Screen" class="p-2 rounded-lg bg-emerald-800 hover:bg-emerald-700"><i data-lucide="maximize-2" class="w-4 h-4"></i></button>
-                <button onclick="logout()" title="Sign Out" class="p-2 rounded-lg bg-emerald-800 hover:bg-red-600"><i data-lucide="log-out" class="w-4 h-4"></i></button>
+                <div class="w-8 h-8 rounded-xl bg-emerald-700 text-white flex items-center justify-center shrink-0">
+                  <i data-lucide="sprout" class="w-4 h-4"></i>
+                </div>
+                <div class="min-w-0">
+                  <h1 class="font-extrabold text-sm sm:text-base text-slate-900 leading-tight truncate">J&amp;R Veg &amp; Spices</h1>
+                  <p class="text-[11px] font-semibold text-emerald-700 leading-tight truncate">Admin • ${escapeHtml(activeNavObj.label)}</p>
+                </div>
               </div>
-            </header>
-            <main id="main-content" class="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto"></main>
-          </div>
-          <nav class="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 flex items-center justify-around px-0.5 py-1.5 shadow-lg overflow-x-auto">
-            ${navItems.map(n => `
-              <button onclick="switchTab('${n.id}')" class="relative flex flex-col items-center justify-center px-1.5 py-1 rounded-xl text-[9px] font-bold transition shrink-0 ${activeTab === n.id ? 'text-emerald-700 bg-emerald-50' : 'text-slate-500 hover:text-slate-800'}">
-                <i data-lucide="${n.icon}" class="w-4 h-4 mb-0.5"></i><span>${n.shortLabel}</span>
-                ${n.badge > 0 ? `<span class="absolute -top-0.5 right-0 w-3.5 h-3.5 rounded-full text-[8px] font-black bg-amber-400 text-amber-950 flex items-center justify-center">${n.badge}</span>` : ''}
-              </button>
-            `).join('')}
-          </nav>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" onclick="switchTab('chat')" title="Store Chatbox"
+                  class="relative p-2 rounded-xl text-slate-600 hover:bg-slate-100 transition ${activeTab === 'chat' ? 'bg-emerald-50 text-emerald-700' : ''}">
+                  <i data-lucide="message-square" class="w-4 h-4"></i>
+                  ${getChatUnreadCountForAdmin() > 0 ? `<span class="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center">${getChatUnreadCountForAdmin()}</span>` : ''}
+                </button>
+                <button type="button" onclick="syncTwoWayNow(true)" title="Sync with cloud"
+                  class="p-2 rounded-xl text-slate-600 hover:bg-slate-100 transition">
+                  <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+                </button>
+                <button type="button" data-fs-btn onclick="toggleFullscreen()" title="Enter Full Screen"
+                  class="p-2 rounded-xl text-slate-600 hover:bg-slate-100 transition">
+                  <i data-lucide="maximize-2" class="w-4 h-4"></i>
+                </button>
+              </div>
+            </div>
+          </header>
+          <main id="main-content" class="jr-tab-slide-in flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto pb-8"></main>
+          ${buildSlideOverDrawerHtml({
+            portalLabel: 'Admin Portal',
+            userName: currentUser.name,
+            userSub: 'Owner / Administrator',
+            avatarHtml: '<div class="w-11 h-11 rounded-2xl bg-white/20 border border-white/30 flex items-center justify-center shrink-0"><i data-lucide="sprout" class="w-6 h-6 text-emerald-100"></i></div>',
+            items: adminDrawerItems,
+            onSelectFn: 'switchTab',
+            showChangePassword: true
+          })}
         </div>
       `;
       renderActiveTab();
@@ -5878,39 +6048,63 @@
                ${isGpsConfigured() ? `<p class="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 flex items-center justify-center gap-1.5"><i data-lucide="map-pin" class="w-3.5 h-3.5 shrink-0"></i> GPS Check Active: You must be within <strong>${Math.round(Number(db.settings.gpsRadiusMeters || 100))} m</strong> of the store to Time In.</p>` : ''}
              </div>`;
 
+      const staffOrdersBadge = (db.orders || []).filter(o => o.status !== 'Draft' && o.status !== 'Completed' && o.status !== 'Cancelled').length;
+      const staffUnreadAnns = myAnnouncements.filter(a => !(Array.isArray(a.acknowledgedBy) && a.acknowledgedBy.includes(staff.id))).length;
+      const staffUnreadOffs = upcomingOffDuty.filter(n => !(Array.isArray(n.acknowledgedBy) && n.acknowledgedBy.includes(staff.id))).length;
+      const staffNoticesBadge = staffUnreadAnns + staffUnreadOffs;
+      const staffPayrollBadge = unreadWithdrawals.length + unreadAbsents.length + getUnreadBonusValeForStaff(staff.id).length;
+      const staffDaybookBadge = unreadDaybookReviews.length;
+      const staffPricesBadge = myUnreadPriceAlerts.length + myUnreadSpecialPrices.length;
+      const staffChatBadge = getChatUnreadCountForStaff(staff.id);
+      const staffTabs = [
+        { id: 'home', label: 'Home', icon: 'home', badge: 0 },
+        { id: 'orders', label: 'Orders', icon: 'truck', badge: staffOrdersBadge },
+        { id: 'prices', label: 'Prices', icon: 'tags', badge: staffPricesBadge },
+        { id: 'daybook', label: 'Daybook', icon: 'book-open-check', badge: staffDaybookBadge },
+        { id: 'chat', label: 'Chat', icon: 'message-square', badge: staffChatBadge },
+        { id: 'notices', label: 'Notices', icon: 'megaphone', badge: staffNoticesBadge },
+        { id: 'payroll', label: 'Payroll', icon: 'wallet', badge: staffPayrollBadge }
+      ];
+      const staffTotalBadges = staffTabs.reduce((s, t) => s + (t.badge || 0), 0);
+      const activeStaffTabObj = staffTabs.find(t => t.id === staffActiveTab) || staffTabs[0];
+
       document.getElementById('app').innerHTML = `
         <div class="min-h-screen bg-slate-100 flex flex-col">
-          <header class="bg-emerald-900 text-white px-4 py-4 shadow sticky top-0 z-20">
-            <div class="max-w-6xl mx-auto flex items-center justify-between">
-              <div class="flex items-center gap-3">
-                <div class="w-10 h-10 rounded-xl bg-emerald-700 flex items-center justify-center font-extrabold text-lg">${escapeHtml(staff.name.charAt(0).toUpperCase())}</div>
-                <div><h1 class="font-bold text-base leading-tight">Good Day, ${escapeHtml(staff.name)}!</h1><p class="text-xs text-emerald-200">J&amp;R Vegetables &amp; Spices Staff Portal</p></div>
+          <header class="bg-white border-b border-slate-200 shadow-sm px-3 sm:px-5 py-2.5 sticky top-0 z-30">
+            <div class="max-w-6xl mx-auto flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <button type="button" onclick="openNavDrawer()" title="Open menu"
+                  class="relative p-2 rounded-xl text-slate-700 hover:bg-slate-100 active:bg-slate-200 transition shrink-0">
+                  <i data-lucide="menu" class="w-5 h-5"></i>
+                  ${staffTotalBadges > 0 ? `<span class="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-rose-600 ring-2 ring-white"></span>` : ''}
+                </button>
+                <div class="w-8 h-8 rounded-xl bg-emerald-700 text-white flex items-center justify-center font-extrabold text-sm shrink-0">${escapeHtml(staff.name.charAt(0).toUpperCase())}</div>
+                <div class="min-w-0">
+                  <h1 class="font-extrabold text-sm sm:text-base text-slate-900 leading-tight truncate">${escapeHtml(staff.name)}</h1>
+                  <p class="text-[11px] font-semibold text-emerald-700 leading-tight truncate">Staff • ${escapeHtml(activeStaffTabObj.label)}</p>
+                </div>
               </div>
-              <div class="flex items-center gap-2">
-                <button type="button" data-fs-btn onclick="toggleFullscreen()" title="Enter Full Screen" class="px-2.5 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-xs font-semibold flex items-center gap-1.5"><i data-lucide="maximize-2" class="w-3.5 h-3.5"></i> <span data-fs-label class="hidden sm:inline">Full Screen</span></button>
-                <button onclick="logout()" class="px-3 py-2 rounded-xl bg-emerald-800 hover:bg-red-600 text-xs font-semibold flex items-center gap-1.5"><i data-lucide="log-out" class="w-3.5 h-3.5"></i> Logout</button>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" onclick="switchStaffTab('chat')" title="Store Chat"
+                  class="relative p-2 rounded-xl text-slate-600 hover:bg-slate-100 transition ${staffActiveTab === 'chat' ? 'bg-emerald-50 text-emerald-700' : ''}">
+                  <i data-lucide="message-square" class="w-4 h-4"></i>
+                  ${staffChatBadge > 0 ? `<span class="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center">${staffChatBadge}</span>` : ''}
+                </button>
+                <button type="button" onclick="syncTwoWayNow(true)" title="Sync with cloud"
+                  class="p-2 rounded-xl text-slate-600 hover:bg-slate-100 transition">
+                  <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+                </button>
+                <button type="button" data-fs-btn onclick="toggleFullscreen()" title="Enter Full Screen"
+                  class="p-2 rounded-xl text-slate-600 hover:bg-slate-100 transition">
+                  <i data-lucide="maximize-2" class="w-4 h-4"></i>
+                </button>
               </div>
             </div>
           </header>
           ${(() => {
-            const staffOrdersBadge = (db.orders || []).filter(o => o.status !== 'Draft' && o.status !== 'Completed' && o.status !== 'Cancelled').length;
-            const staffUnreadAnns = myAnnouncements.filter(a => !(Array.isArray(a.acknowledgedBy) && a.acknowledgedBy.includes(staff.id))).length;
-            const staffUnreadOffs = upcomingOffDuty.filter(n => !(Array.isArray(n.acknowledgedBy) && n.acknowledgedBy.includes(staff.id))).length;
-            const staffNoticesBadge = staffUnreadAnns + staffUnreadOffs;
-            const staffPayrollBadge = unreadWithdrawals.length + unreadAbsents.length + getUnreadBonusValeForStaff(staff.id).length;
-            const staffDaybookBadge = unreadDaybookReviews.length;
-            const staffPricesBadge = myUnreadPriceAlerts.length + myUnreadSpecialPrices.length;
-            const tabs = [
-              { id: 'home', label: 'Home', icon: 'home', badge: 0 },
-              { id: 'orders', label: 'Orders', icon: 'truck', badge: staffOrdersBadge },
-              { id: 'prices', label: 'Prices', icon: 'tags', badge: staffPricesBadge },
-              { id: 'daybook', label: 'Daybook', icon: 'book-open-check', badge: staffDaybookBadge },
-              { id: 'chat', label: 'Chat', icon: 'message-square', badge: getChatUnreadCountForStaff(staff.id) },
-              { id: 'notices', label: 'Notices', icon: 'megaphone', badge: staffNoticesBadge },
-              { id: 'payroll', label: 'Payroll', icon: 'wallet', badge: staffPayrollBadge }
-            ];
+            const tabs = staffTabs;
             return `
-              <main class="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 pb-24 space-y-5">
+              <main class="jr-tab-slide-in flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 pb-8 space-y-5">
                 ${staffActiveTab === 'home' ? `
                   ${(staffOrdersBadge > 0 || staffNoticesBadge > 0 || staffPricesBadge > 0) ? `
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -6712,17 +6906,15 @@
                   })()}
                 ` : ''}
               </main>
-              <nav class="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 px-1 py-1.5 shadow-lg">
-                <div class="max-w-6xl mx-auto flex items-center justify-around">
-                  ${tabs.map(t => `
-                    <button type="button" onclick="switchStaffTab('${t.id}')" class="relative flex flex-col items-center justify-center px-2 sm:px-4 py-1.5 rounded-xl text-[10px] sm:text-xs font-bold transition ${staffActiveTab === t.id ? 'text-emerald-700 bg-emerald-50' : 'text-slate-500 hover:text-emerald-700'}">
-                      <i data-lucide="${t.icon}" class="w-4 h-4 mb-0.5"></i>
-                      <span>${t.label}</span>
-                      ${t.badge > 0 ? `<span class="absolute -top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center">${t.badge}</span>` : ''}
-                    </button>
-                  `).join('')}
-                </div>
-              </nav>
+              ${buildSlideOverDrawerHtml({
+                portalLabel: 'Staff Portal',
+                userName: staff.name,
+                userSub: 'Store Staff Member',
+                avatarHtml: `<div class="w-11 h-11 rounded-2xl bg-white/20 border border-white/30 flex items-center justify-center font-black text-lg shrink-0">${escapeHtml(staff.name.charAt(0).toUpperCase())}</div>`,
+                items: tabs.map(t => ({ ...t, active: staffActiveTab === t.id })),
+                onSelectFn: 'switchStaffTab',
+                showChangePassword: false
+              })}
             `;
           })()}
         </div>
